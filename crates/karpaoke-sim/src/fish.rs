@@ -134,10 +134,6 @@ pub fn spawn_scene(
         },
         Transform::from_xyz(2.0, 3.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.spawn((
-        Camera3d::default(),
-        Transform::from_xyz(-1.2, 0.6, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
 }
 
 pub fn pose_joints(rig: Res<Rig>, mut hinges: Query<(&Hinge, &mut Transform)>) {
