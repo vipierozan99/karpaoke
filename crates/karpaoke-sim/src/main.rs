@@ -1,14 +1,15 @@
-//! On-screen fish. For now its joints are driven by hand from a panel.
-//! Drag to turn the camera, scroll to zoom.
+//! On-screen fish. Open an audio file from the audio panel, or name one as
+//! the first argument. If the worker has analysed the file, the fish sings
+//! and dances to it; otherwise its joints are driven by hand from a panel.
 //!
-//! An audio file can be opened from the audio panel, or named as the first
-//! argument.
+//! Drag to turn the camera, scroll to zoom.
 
 mod audio;
 mod camera;
 mod fish;
 mod panel;
 mod rig;
+mod timeline;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
@@ -23,8 +24,8 @@ fn main() {
             ..default()
         }))
         .add_plugins(EguiPlugin::default())
-        .insert_resource(Time::<Fixed>::from_hz(rig::STEP_HZ))
         .init_resource::<rig::Rig>()
+        .init_resource::<camera::SceneArea>()
         .init_resource::<audio::panel::AudioPanel>()
         .add_systems(
             Startup,
@@ -34,8 +35,17 @@ fn main() {
                 audio::panel::open_from_args,
             ),
         )
-        .add_systems(FixedUpdate, rig::step_actuators)
-        .add_systems(Update, (fish::pose_joints, camera::orbit))
-        .add_systems(EguiPrimaryContextPass, (panel::draw, audio::panel::draw))
+        .add_systems(
+            Update,
+            (
+                (rig::step_actuators, fish::sync_fish, fish::pose_joints).chain(),
+                camera::orbit,
+                camera::fit_scene,
+            ),
+        )
+        .add_systems(
+            EguiPrimaryContextPass,
+            (timeline::draw, panel::draw, audio::panel::draw).chain(),
+        )
         .run();
 }

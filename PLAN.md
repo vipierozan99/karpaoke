@@ -87,18 +87,73 @@ One Cargo workspace:
 - **`karpaoke-core`:** the joint target type and the joint list. No audio or
   graphics dependencies.
 - **`karpaoke-actuator`:** the actuator model, as plain deterministic code.
+- **`karpaoke-choreography`:** reads a song's analysis, casts the fish for its
+  parts, and decides where each fish's joints should be at each moment. No
+  audio or graphics dependencies.
 - **`karpaoke-sim`:** the Bevy app with the fish, tuning panel and timeline.
 
 The daemon becomes a fourth crate when passthrough is built.
 
 ### Python: the offline analysis worker
 
-The models that make it realistic live here.
+The models that make it realistic live here, in `worker/`, run with `uv`.
 
-- **Vocal separation:** Demucs.
-- **Beat, downbeat, structure:** madmom, BeatNet, librosa.
-- **Lyric alignment:** WhisperX or the Montreal Forced Aligner, optionally
-  seeded with synced lyrics from LRCLIB.
+- **Separation into parts (built):** Demucs splits the song into stems. Its
+  four-stem model gives vocals, drums and bass; its six-stem model adds guitar,
+  piano and the rest. The drum stem is split again into kick, snare and hi-hat
+  by where each hit's energy sits. Two models take about as long as the song
+  lasts on the development machine's CPU.
+- **Lead and backing voices (built, first pass):** a karaoke model splits the
+  vocal stem into the lead voice and the voices behind it. It runs in its own
+  environment through `uvx`, because its dependencies clash with the beat
+  tracker's, and adds one to two minutes per song. The split only counts when
+  the backing is loud enough against the lead. A singer's own doubled takes
+  come out as backing, which is wrong by name but still looks right on fish.
+- **Notable moments (built):** every part is described the same way: how much
+  of the song it is, its level over time, the spans where it plays, and its
+  events (a note, syllable or hit starting). Each event has a salience: sharp,
+  loud onsets after a silence stand out most. The choreography never needs to
+  know which instrument a part is.
+- **Beat and downbeat (built):** the Beat This model. Beats set when the body
+  moves; hits on a beat set how far. It adds about ten seconds per song.
+- **Structure (later):** verse and chorus detection, to size movement by song
+  section.
+- **Lyric alignment (later, not needed yet):** WhisperX or the Montreal Forced
+  Aligner, optionally seeded with synced lyrics from LRCLIB.
+
+Run it with `uv run --project worker karpaoke-analyse <audio file>`. With
+`--stems` it keeps every stem as a WAV file to listen to, and starts from the
+kept stems next time, which makes tuning the later steps quick.
+
+### Casting and ensemble
+
+The analysis says what is in the song; a separate step decides which fish does
+what. It works for any number of fish.
+
+- **Roles:** a role is a list of parts to sing, in order of preference, and a
+  part whose hits size the dancing. A fish sings the first of its parts that
+  is playing and dances when none is.
+- **Automatic casting:** roles go out in this order: lead voice, backing
+  voices, rhythm (mouths the snare, dances to the kick), then instruments from
+  loudest to quietest. Extra fish join the backing voices, or double the
+  supporting roles when there are none. Parts no fish took are shared among
+  the supporting fish as something to pick up when their own part rests. A
+  fish on its own sings every voice.
+- **Ensemble rules:** instruments give way to voices. The fish with the
+  spotlight turns its head out fully and the other singers turn less. Dancing
+  fish flap their tails on alternate beats.
+- **By hand:** the simulator has a part picker per fish, to try other casts.
+
+Still to do: phrase-level trading (call and response between fish), and
+choosing which instrument fronts an instrumental break.
+
+### Live analysis
+
+Demucs cannot run live within a 500 ms delay: it needs audio on both sides of
+every moment, and far more compute than real time allows. A live path needs a
+lighter model, such as a small separator on a short window or a model that
+predicts the vocal level straight from the mix. The offline analysis is the
+reference to score any live method against, so it is built first.
 
 ### How they join
 
@@ -140,7 +195,10 @@ The worker needs the full audio. Spotify only provides the stream as it plays,
 so the daemon records the first listen through the sink and the worker analyses
 that recording.
 
-The cache is a file per song ID (format to be decided, JSON is fine to start).
+The cache is one JSON file per song. For local files it lives at
+`~/.cache/karpaoke/<SHA-256 of the audio file>/analysis.json`, so it follows the
+file's content, not its name. How streamed songs map to a cache entry by song ID
+is still to be decided.
 
 ## Simulator
 
@@ -169,8 +227,9 @@ The model runs at a fixed step, independent of frame rate.
 
 ### Debug timeline
 
-A scrolling view of the vocal envelope, detected beats, and commanded versus
-simulated joint positions.
+A scrolling view with one lane per part of the song (its level, where it
+plays, and its notable moments, in the colour of the fish cast for it), the
+beats, and commanded versus simulated joint positions for the selected fish.
 
 ### Other requirements
 
@@ -180,7 +239,8 @@ simulated joint positions.
   frame time.
 - **Sync offset:** the display adds a frame or two that speakers do not.
   Calibrate with a click track and a flash.
-- **Multiple fish:** supported from the start, to try one fish per stem.
+- **Multiple fish (built):** one to six fish in a row, each with its own
+  motors, cast automatically or by hand.
 
 ### What it cannot show
 
@@ -237,27 +297,40 @@ Motor noise, slack in the mechanism, and how the rubber skin deforms.
 The simulator comes first. It runs from a local audio file, so it does not need
 the daemon.
 
-1. **Simulated fish:** workspace, actuator model, 3D fish with its joints
-   driven by hand from sliders.
-2. **File playback:** play a local file, loudness envelope drives the mouth,
-   audio as the clock, sync calibration.
-3. **Live analysis and timeline:** envelope, onsets and beats drawn on the debug
-   timeline, with commanded versus simulated joint positions.
-4. **Live choreography:** mapping from live analysis to joints, tuned on screen.
-5. **Passthrough:** the daemon. Virtual sink, delay buffer, forward to speakers,
+1. **Simulated fish (done):** workspace, actuator model, 3D fish with its
+   joints driven by hand from sliders.
+2. **File playback (done):** play a local file, with the audio as the clock.
+3. **Offline analysis (done):** the worker separates vocals and drums and
+   writes the cache; the simulator loads it for the open file.
+4. **Choreography (first pass done):** sing during sung phrases, dance between
+   them (tail on each beat, head on each bar, sized by the drums), with each
+   joint commanded early to cancel its lag. Still to tune by eye and ear.
+5. **Debug timeline (done):** a lane per part, the beats, and wanted versus
+   simulated joint positions on a scrolling view. Sync calibration with
+   a click track and a flash is still to do; for now there is a manual offset
+   slider.
+6. **Beats (done) and structure:** beat and downbeat tracking is in. Still to
+   do: movement size by song section, and half-time movement on fast songs.
+7. **Parts and several fish (first pass done):** every part of the song with
+   its notable moments, lead and backing voices, automatic casting onto one to
+   six fish. Still to do: judge the separation and the casting by ear on more
+   songs, especially one with a real choir, and phrase-level trading.
+8. **Passthrough:** the daemon. Virtual sink, delay buffer, forward to speakers,
    no dropouts. The simulator takes its joint targets from the daemon.
-6. **Offline worker:** record first listen, separate vocals, track beats and
-   structure, write the cache; daemon plays cached choreography by song ID and
-   position, from MPRIS or a pushed song ID over the control socket.
-7. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
-8. **Eva integration:** routing change, direct speech feed, ducking
-   normalisation.
-9. **Hardware:** serial output, servos, real fish.
+9. **Live analysis:** a lighter model for songs heard for the first time,
+   scored against the offline analysis.
+10. **Streamed songs:** record the first listen for the worker; daemon plays
+   cached choreography by song ID and position, from MPRIS or a pushed song ID
+   over the control socket.
+11. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
+12. **Eva integration:** routing change, direct speech feed, ducking
+    normalisation.
+13. **Hardware:** serial output, servos, real fish.
 
 ## Open questions
 
 - Buy a Billy Bass and refit it with servos, or build a fish from scratch?
 - How long a delay is tolerable for pause and skip in daily use?
-- Cache format and where it lives.
+- How a streamed song's ID maps to a cache entry.
 - Control socket transport and message format: a Unix socket with JSON lines is
   the simplest start; D-Bus is the alternative.

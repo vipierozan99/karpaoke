@@ -8,6 +8,7 @@ use std::thread;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
+use karpaoke_choreography::{Analysis, Choreographer};
 
 use super::decode::decode;
 use super::playback::Player;
@@ -22,12 +23,40 @@ enum Loading {
     Picked(String),
     /// The user closed the file dialog without picking anything.
     Cancelled,
-    Done(Result<Player, String>),
+    /// Boxed because a song is far larger than the other reports.
+    Done(Result<Box<Song>, String>),
+}
+
+/// An open audio file and what is known about it.
+pub struct Song {
+    pub player: Player,
+    /// Present when the worker has analysed this file.
+    pub choreographer: Option<Choreographer>,
+    /// Why the analysis could not be used, if it exists but is unusable.
+    analysis_error: Option<String>,
+    path: PathBuf,
+}
+
+impl Song {
+    fn open(path: PathBuf) -> Result<Self, String> {
+        let player = Player::new(decode(&path)?)?;
+        let (choreographer, analysis_error) = match Analysis::load_for(&path) {
+            // One fish to start with; the rig recasts for however many there are.
+            Ok(analysis) => (analysis.map(|a| Choreographer::new(a, 1)), None),
+            Err(error) => (None, Some(error)),
+        };
+        Ok(Self {
+            player,
+            choreographer,
+            analysis_error,
+            path,
+        })
+    }
 }
 
 #[derive(Resource, Default)]
 pub struct AudioPanel {
-    player: Option<Player>,
+    pub song: Option<Song>,
     /// Reports from a file being opened, if one is.
     loading: Option<Mutex<Receiver<Loading>>>,
     /// Name of the file being decoded, once the user has picked it.
@@ -67,7 +96,7 @@ impl AudioPanel {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let _ = tx.send(Loading::Picked(name));
-                let _ = tx.send(Loading::Done(decode(&path).and_then(Player::new)));
+                let _ = tx.send(Loading::Done(Song::open(path).map(Box::new)));
             });
         if let Err(error) = spawned {
             self.loading = None;
@@ -83,8 +112,8 @@ impl AudioPanel {
             let report = loading.lock().unwrap().try_recv();
             match report {
                 Ok(Loading::Picked(name)) => self.loading_name = Some(name),
-                Ok(Loading::Done(Ok(player))) => {
-                    self.player = Some(player);
+                Ok(Loading::Done(Ok(song))) => {
+                    self.song = Some(*song);
                     self.scrub = None;
                     self.loading = None;
                 }
@@ -115,11 +144,12 @@ pub fn draw(mut contexts: EguiContexts, mut panel: ResMut<AudioPanel>) -> Result
     let panel = &mut *panel;
 
     egui::Window::new("Audio")
-        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -24.0])
+        .anchor(egui::Align2::RIGHT_TOP, [-24.0, 24.0])
         .resizable(false)
         .show(contexts.ctx_mut()?, |ui| {
-            if let Some(player) = &panel.player {
-                draw_player(ui, player, &mut panel.scrub);
+            if let Some(song) = &panel.song {
+                draw_player(ui, &song.player, &mut panel.scrub);
+                draw_analysis(ui, song);
             }
 
             if panel.loading.is_some() {
@@ -131,7 +161,7 @@ pub fn draw(mut contexts: EguiContexts, mut panel: ResMut<AudioPanel>) -> Result
                     });
                 });
             } else {
-                let label = if panel.player.is_some() {
+                let label = if panel.song.is_some() {
                     "Open another file…"
                 } else {
                     "Open audio file…"
@@ -170,6 +200,31 @@ fn draw_player(ui: &mut egui::Ui, player: &Player, scrub: &mut Option<f32>) {
 
         ui.monospace(format!("{} / {}", clock(secs), clock(duration)));
     });
+}
+
+fn draw_analysis(ui: &mut egui::Ui, song: &Song) {
+    if let Some(choreographer) = &song.choreographer {
+        let analysis = choreographer.analysis();
+        let parts: Vec<&str> = analysis.present_parts().map(|(name, _)| name).collect();
+        ui.label(format!(
+            "Analysis loaded: {} beats, {} parts ({}).",
+            analysis.beats.times.len(),
+            parts.len(),
+            parts.join(", ")
+        ));
+        return;
+    }
+
+    match &song.analysis_error {
+        Some(error) => ui.colored_label(ui.visuals().error_fg_color, error),
+        None => ui.label("No analysis for this file, so the fish cannot follow it."),
+    };
+    ui.label("To make one, run this from the project folder, then open the file again:");
+    let command = format!(
+        "uv run --project worker karpaoke-analyse '{}'",
+        song.path.display()
+    );
+    ui.add(egui::Label::new(egui::RichText::new(command).monospace()).selectable(true));
 }
 
 /// Seconds as minutes and seconds, like `3:07`.

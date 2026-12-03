@@ -1,9 +1,10 @@
 //! Sending a decoded track to the speakers.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use bevy::log::warn;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -21,6 +22,17 @@ struct Shared {
     position: AtomicU64,
     /// Track frame to jump to, or [`NO_SEEK`]. The callback takes it.
     seek: AtomicU64,
+    /// The latest known pairing of a track frame with the moment it reaches
+    /// the speakers. The callback only ever tries the lock, so it never
+    /// waits.
+    anchor: Mutex<Option<Anchor>>,
+}
+
+/// A track frame and the moment it is heard.
+#[derive(Clone, Copy)]
+struct Anchor {
+    frame: f64,
+    heard_at: Instant,
 }
 
 /// One track, open on the default output device. Starts paused.
@@ -44,6 +56,7 @@ impl Player {
             playing: AtomicBool::new(false),
             position: AtomicU64::new(0),
             seek: AtomicU64::new(NO_SEEK),
+            anchor: Mutex::new(None),
         });
 
         // The stream cannot move between threads on every platform, so it
@@ -93,9 +106,32 @@ impl Player {
     }
 
     /// Seconds into the track of the audio being sent to the device. What is
-    /// heard is behind this by the device's output latency.
+    /// heard is behind this by the device's output latency; see
+    /// [`Player::heard_secs`].
     pub fn position_secs(&self) -> f32 {
         self.position_frames() as f32 / self.track.sample_rate as f32
+    }
+
+    /// Seconds into the track of the audio coming out of the speakers right
+    /// now. This is the clock the fish moves to.
+    ///
+    /// It advances smoothly between audio callbacks and allows for the
+    /// device's output latency, as far as the device reports it.
+    pub fn heard_secs(&self) -> f32 {
+        let seeking = self.shared.seek.load(Ordering::Relaxed) != NO_SEEK;
+        let anchor = *self.shared.anchor.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(anchor) = anchor.filter(|_| self.is_playing() && !seeking) else {
+            return self.position_secs();
+        };
+
+        let now = Instant::now();
+        let since_heard = match now.checked_duration_since(anchor.heard_at) {
+            Some(elapsed) => elapsed.as_secs_f64(),
+            None => -(anchor.heard_at - now).as_secs_f64(),
+        };
+        let rate = self.track.sample_rate as f64;
+        let frame = anchor.frame + since_heard * rate;
+        (frame.clamp(0.0, self.track.frames() as f64) / rate) as f32
     }
 
     pub fn seek_secs(&self, secs: f32) {
@@ -156,8 +192,16 @@ where
 
     device.build_output_stream(
         config,
-        move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
-            fill(out, out_channels, &track, &shared, &mut cursor, step);
+        move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let first_frame = fill(out, out_channels, &track, &shared, &mut cursor, step);
+            let timestamp = info.timestamp();
+            let latency = timestamp.playback.duration_since(timestamp.callback);
+            if let Ok(mut anchor) = shared.anchor.try_lock() {
+                *anchor = Some(Anchor {
+                    frame: first_frame,
+                    heard_at: Instant::now() + latency,
+                });
+            }
         },
         |error| warn!("audio output: {error}"),
         None,
@@ -167,7 +211,8 @@ where
 /// Write the next stretch of the track into `out`, or silence when paused.
 ///
 /// `cursor` is the position in the track, in frames, and may sit between two
-/// frames; `step` is how far it moves per output frame.
+/// frames; `step` is how far it moves per output frame. Returns the cursor
+/// for the first frame written.
 fn fill<T>(
     out: &mut [T],
     out_channels: usize,
@@ -175,7 +220,8 @@ fn fill<T>(
     shared: &Shared,
     cursor: &mut f64,
     step: f64,
-) where
+) -> f64
+where
     T: Sample + FromSample<f32>,
 {
     let frames = track.frames();
@@ -183,6 +229,7 @@ fn fill<T>(
     if seek != NO_SEEK {
         *cursor = seek as f64;
     }
+    let first_frame = *cursor;
 
     let mut playing = shared.playing.load(Ordering::Relaxed);
     for out_frame in out.chunks_mut(out_channels) {
@@ -224,6 +271,7 @@ fn fill<T>(
     }
 
     shared.position.store(*cursor as u64, Ordering::Relaxed);
+    first_frame
 }
 
 #[cfg(test)]
@@ -246,6 +294,7 @@ mod tests {
             playing: AtomicBool::new(playing),
             position: AtomicU64::new(0),
             seek: AtomicU64::new(NO_SEEK),
+            anchor: Mutex::new(None),
         }
     }
 

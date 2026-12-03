@@ -7,8 +7,10 @@ publish.workspace = true
 [dependencies]
 karpaoke-core.workspace = true
 karpaoke-actuator.workspace = true
+karpaoke-choreography.workspace = true
 bevy.workspace = true
 bevy_egui.workspace = true
 cpal.workspace = true
 rfd.workspace = true
 symphonia.workspace = true
+egui_plot.workspace = true

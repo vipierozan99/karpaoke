@@ -1,20 +1,56 @@
-//! The fish model: three hinged segments on a plaque, built from primitives.
+//! The fish models: each is three hinged segments on a plaque, built from
+//! primitives, and they hang in a row.
 //!
-//! The plaque faces +Z, towards the camera. The fish lies along X with its
+//! Each plaque faces +Z, towards the camera. A fish lies along X with its
 //! head at -X.
 
 use bevy::prelude::*;
 use karpaoke_core::Joint;
 
-use crate::rig::Rig;
+use crate::camera::SceneArea;
+use crate::rig::{MAX_FISH, Rig};
+
+/// Distance between the centres of neighbouring plaques.
+const SPACING: f32 = 3.2;
+const PLAQUE_WIDTH: f32 = 2.8;
+
+/// Body colours, so the fish can be told apart. Fish number `i` on screen,
+/// in the panel and on the timeline is `i`th here.
+pub const FISH_COLOURS: [[f32; 3]; MAX_FISH] = [
+    [0.45, 0.55, 0.35],
+    [0.35, 0.5, 0.6],
+    [0.65, 0.5, 0.3],
+    [0.55, 0.4, 0.6],
+    [0.6, 0.4, 0.4],
+    [0.4, 0.6, 0.55],
+];
+
+/// Marks the root of one fish model.
+#[derive(Component)]
+pub struct Fish;
 
 /// A hinge. The entity's rotation is set from the joint's position.
 #[derive(Component)]
 pub struct Hinge {
+    fish: usize,
     joint: Joint,
     axis: Dir3,
     /// Rotation at full travel, in radians.
     full_travel: f32,
+}
+
+/// The meshes and materials every fish is built from.
+#[derive(Resource)]
+pub struct FishAssets {
+    ball: Handle<Mesh>,
+    block: Handle<Mesh>,
+    wood: Handle<StandardMaterial>,
+    belly: Handle<StandardMaterial>,
+    white: Handle<StandardMaterial>,
+    black: Handle<StandardMaterial>,
+    /// Body and fin colour for each place in the row.
+    scales: [Handle<StandardMaterial>; MAX_FISH],
+    fins: [Handle<StandardMaterial>; MAX_FISH],
 }
 
 pub fn spawn_scene(
@@ -22,110 +58,18 @@ pub fn spawn_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let ball = meshes.add(Sphere::new(1.0));
-    let block = meshes.add(Cuboid::from_length(1.0));
-
     let mut colour = |r, g, b| materials.add(Color::srgb(r, g, b));
-    let wood = colour(0.35, 0.2, 0.1);
-    let scales = colour(0.45, 0.55, 0.35);
-    let belly = colour(0.75, 0.75, 0.6);
-    let fin = colour(0.3, 0.4, 0.25);
-    let white = colour(0.95, 0.95, 0.95);
-    let black = colour(0.02, 0.02, 0.02);
-
-    // A primitive stretched into shape.
-    let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, at: Vec3, size: Vec3| {
-        (
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(at).with_scale(size),
-        )
+    let assets = FishAssets {
+        wood: colour(0.35, 0.2, 0.1),
+        belly: colour(0.75, 0.75, 0.6),
+        white: colour(0.95, 0.95, 0.95),
+        black: colour(0.02, 0.02, 0.02),
+        scales: FISH_COLOURS.map(|[r, g, b]| colour(r, g, b)),
+        fins: FISH_COLOURS.map(|[r, g, b]| colour(r * 0.7, g * 0.7, b * 0.7)),
+        ball: meshes.add(Sphere::new(1.0)),
+        block: meshes.add(Cuboid::from_length(1.0)),
     };
-
-    commands.spawn(part(
-        &block,
-        &wood,
-        vec3(0.0, 0.0, -0.3),
-        vec3(2.8, 1.5, 0.1),
-    ));
-    commands.spawn(part(&ball, &scales, Vec3::ZERO, vec3(0.65, 0.4, 0.22)));
-
-    // Head: swings out from the plaque towards the viewer.
-    commands
-        .spawn((
-            Hinge {
-                joint: Joint::Head,
-                axis: Dir3::Y,
-                full_travel: 60f32.to_radians(),
-            },
-            Transform::from_xyz(-0.45, 0.0, 0.0),
-            Visibility::default(),
-        ))
-        .with_children(|head| {
-            head.spawn(part(
-                &ball,
-                &scales,
-                vec3(-0.3, 0.04, 0.0),
-                vec3(0.42, 0.33, 0.2),
-            ));
-            head.spawn(part(
-                &ball,
-                &white,
-                vec3(-0.42, 0.14, 0.16),
-                Vec3::splat(0.06),
-            ));
-            head.spawn(part(
-                &ball,
-                &black,
-                vec3(-0.43, 0.14, 0.2),
-                Vec3::splat(0.03),
-            ));
-
-            // Jaw: drops open.
-            head.spawn((
-                Hinge {
-                    joint: Joint::Mouth,
-                    axis: Dir3::Z,
-                    full_travel: 30f32.to_radians(),
-                },
-                Transform::from_xyz(-0.3, -0.12, 0.0),
-                Visibility::default(),
-            ))
-            .with_children(|jaw| {
-                jaw.spawn(part(
-                    &ball,
-                    &belly,
-                    vec3(-0.2, -0.03, 0.0),
-                    vec3(0.26, 0.07, 0.15),
-                ));
-            });
-        });
-
-    // Tail: flaps out from the plaque.
-    commands
-        .spawn((
-            Hinge {
-                joint: Joint::Tail,
-                axis: Dir3::NEG_Y,
-                full_travel: 50f32.to_radians(),
-            },
-            Transform::from_xyz(0.45, 0.0, 0.0),
-            Visibility::default(),
-        ))
-        .with_children(|tail| {
-            tail.spawn(part(
-                &ball,
-                &scales,
-                vec3(0.3, 0.0, 0.0),
-                vec3(0.38, 0.22, 0.13),
-            ));
-            tail.spawn(part(
-                &block,
-                &fin,
-                vec3(0.75, 0.0, 0.0),
-                vec3(0.3, 0.6, 0.04),
-            ));
-        });
+    commands.insert_resource(assets);
 
     commands.spawn((
         DirectionalLight {
@@ -136,9 +80,137 @@ pub fn spawn_scene(
     ));
 }
 
+/// Keep as many fish models as the rig has fish.
+pub fn sync_fish(
+    mut commands: Commands,
+    rig: Res<Rig>,
+    assets: Res<FishAssets>,
+    existing: Query<Entity, With<Fish>>,
+    mut scene: ResMut<SceneArea>,
+) {
+    let count = rig.fish_count;
+    if existing.iter().count() == count {
+        return;
+    }
+    // Rebuilding the row is simpler than moving it, and this is rare.
+    for fish in &existing {
+        commands.entity(fish).despawn();
+    }
+    let first_x = -SPACING * (count - 1) as f32 / 2.0;
+    for index in 0..count {
+        spawn_fish(
+            &mut commands,
+            &assets,
+            index,
+            first_x + SPACING * index as f32,
+        );
+    }
+    scene.row_width = SPACING * (count - 1) as f32 + PLAQUE_WIDTH;
+}
+
+fn spawn_fish(commands: &mut Commands, assets: &FishAssets, index: usize, x: f32) {
+    let scales = &assets.scales[index];
+    // A primitive stretched into shape.
+    let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, at: Vec3, size: Vec3| {
+        (
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(at).with_scale(size),
+        )
+    };
+    let hinge = |joint, axis, degrees: f32, at: Vec3| {
+        (
+            Hinge {
+                fish: index,
+                joint,
+                axis,
+                full_travel: degrees.to_radians(),
+            },
+            Transform::from_translation(at),
+            Visibility::default(),
+        )
+    };
+
+    commands
+        .spawn((
+            Fish,
+            Transform::from_xyz(x, 0.0, 0.0),
+            Visibility::default(),
+        ))
+        .with_children(|fish| {
+            fish.spawn(part(
+                &assets.block,
+                &assets.wood,
+                vec3(0.0, 0.0, -0.3),
+                vec3(PLAQUE_WIDTH, 1.5, 0.1),
+            ));
+            fish.spawn(part(
+                &assets.ball,
+                scales,
+                Vec3::ZERO,
+                vec3(0.65, 0.4, 0.22),
+            ));
+
+            // Head: swings out from the plaque towards the viewer.
+            fish.spawn(hinge(Joint::Head, Dir3::Y, 60.0, vec3(-0.45, 0.0, 0.0)))
+                .with_children(|head| {
+                    head.spawn(part(
+                        &assets.ball,
+                        scales,
+                        vec3(-0.3, 0.04, 0.0),
+                        vec3(0.42, 0.33, 0.2),
+                    ));
+                    head.spawn(part(
+                        &assets.ball,
+                        &assets.white,
+                        vec3(-0.42, 0.14, 0.16),
+                        Vec3::splat(0.06),
+                    ));
+                    head.spawn(part(
+                        &assets.ball,
+                        &assets.black,
+                        vec3(-0.43, 0.14, 0.2),
+                        Vec3::splat(0.03),
+                    ));
+
+                    // Jaw: drops open.
+                    head.spawn(hinge(Joint::Mouth, Dir3::Z, 30.0, vec3(-0.3, -0.12, 0.0)))
+                        .with_children(|jaw| {
+                            jaw.spawn(part(
+                                &assets.ball,
+                                &assets.belly,
+                                vec3(-0.2, -0.03, 0.0),
+                                vec3(0.26, 0.07, 0.15),
+                            ));
+                        });
+                });
+
+            // Tail: flaps out from the plaque.
+            fish.spawn(hinge(Joint::Tail, Dir3::NEG_Y, 50.0, vec3(0.45, 0.0, 0.0)))
+                .with_children(|tail| {
+                    tail.spawn(part(
+                        &assets.ball,
+                        scales,
+                        vec3(0.3, 0.0, 0.0),
+                        vec3(0.38, 0.22, 0.13),
+                    ));
+                    tail.spawn(part(
+                        &assets.block,
+                        &assets.fins[index],
+                        vec3(0.75, 0.0, 0.0),
+                        vec3(0.3, 0.6, 0.04),
+                    ));
+                });
+        });
+}
+
 pub fn pose_joints(rig: Res<Rig>, mut hinges: Query<(&Hinge, &mut Transform)>) {
     for (hinge, mut transform) in &mut hinges {
-        let angle = rig.position(hinge.joint) * hinge.full_travel;
+        // A model can outlive its motors by a frame when the count drops.
+        let Some(fish) = rig.fish.get(hinge.fish) else {
+            continue;
+        };
+        let angle = fish.position(hinge.joint) * hinge.full_travel;
         transform.rotation = Quat::from_axis_angle(*hinge.axis, angle);
     }
 }

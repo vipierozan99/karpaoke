@@ -1,11 +1,26 @@
-//! The fish's joints: what each is told to do, and where its motor has got to.
+//! The motors of every fish: what each joint is told to do, and where it has
+//! got to.
+
+use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use karpaoke_actuator::{Actuator, Servo, ServoParams};
 use karpaoke_core::Joint;
 
+use crate::audio::panel::AudioPanel;
+
+/// The most fish the simulator shows.
+pub const MAX_FISH: usize = 6;
 /// Actuator steps per second.
-pub const STEP_HZ: f64 = 1000.0;
+const STEP_HZ: f32 = 1000.0;
+const STEP: f32 = 1.0 / STEP_HZ;
+/// The most steps taken in one frame. After a long stall the motors skip
+/// ahead instead of the frame after it stalling too.
+const MAX_STEPS_PER_FRAME: usize = 250;
+/// How much of the joints' recent movement is kept for the timeline.
+pub const HISTORY_SECS: f32 = 30.0;
+/// A jump in song time larger than this is a seek, not playback.
+const SEEK_JUMP_SECS: f32 = 0.5;
 
 /// A square wave that replaces the manual target, for judging delay and speed.
 #[derive(Clone, Copy)]
@@ -14,54 +29,199 @@ pub struct TestWave {
     pub hz: f32,
 }
 
-pub struct JointState {
+/// What drives a joint when no song does. Shared by every fish.
+#[derive(Clone, Copy)]
+pub struct ManualJoint {
     /// Target set by hand, 0.0 to 1.0.
-    pub manual_target: f32,
-    pub wave: TestWave,
-    /// The target the servo was given on the last step.
     pub target: f32,
-    pub servo: Servo,
+    pub wave: TestWave,
+}
+
+/// Where a fish's motors had got to at one moment of the song.
+#[derive(Clone, Copy)]
+pub struct PoseSample {
+    /// Seconds into the song, on the clock of what is heard.
+    pub time: f32,
+    /// Position of each joint, indexed like [`Joint::ALL`].
+    pub positions: [f32; Joint::COUNT],
+}
+
+/// One fish's motors.
+pub struct FishRig {
+    servos: [Servo; Joint::COUNT],
+    /// The target each servo was given on the last step.
+    pub targets: [f32; Joint::COUNT],
+    /// The joints' movement over the last stretch of continuous playback,
+    /// oldest first. Empty unless the fish is following a song.
+    pub history: VecDeque<PoseSample>,
+}
+
+impl FishRig {
+    fn new(params: &[ServoParams; Joint::COUNT]) -> Self {
+        Self {
+            servos: params.map(|params| Servo::new(params, STEP)),
+            targets: [0.0; Joint::COUNT],
+            history: VecDeque::new(),
+        }
+    }
+
+    pub fn position(&self, joint: Joint) -> f32 {
+        self.servos[joint.index()].position()
+    }
+
+    /// Note where the motors are now, `heard` seconds into the song.
+    fn record(&mut self, heard: f32) {
+        if let Some(last) = self.history.back() {
+            let advanced = heard - last.time;
+            if !(0.0..=SEEK_JUMP_SECS).contains(&advanced) {
+                // A seek: what was recorded is no longer the recent past.
+                self.history.clear();
+            } else if advanced == 0.0 {
+                // Paused: keep the one sample for this moment up to date.
+                self.history.pop_back();
+            }
+        }
+        self.history.push_back(PoseSample {
+            time: heard,
+            positions: Joint::ALL.map(|joint| self.position(joint)),
+        });
+        while self
+            .history
+            .front()
+            .is_some_and(|oldest| heard - oldest.time > HISTORY_SECS)
+        {
+            self.history.pop_front();
+        }
+    }
 }
 
 #[derive(Resource)]
 pub struct Rig {
-    pub joints: [JointState; Joint::COUNT],
+    /// How many fish there should be. The motors, the models and the cast
+    /// all follow this.
+    pub fish_count: usize,
+    pub fish: Vec<FishRig>,
+    /// The fish whose joints the timeline shows.
+    pub selected: usize,
+    /// Servo settings for each joint, the same on every fish.
+    pub servo: [ServoParams; Joint::COUNT],
+    pub manual: [ManualJoint; Joint::COUNT],
+    /// Move to the song when its analysis is loaded, instead of by hand.
+    pub follow_song: bool,
+    /// Seconds to shift the fish against the audio, to line up what is seen
+    /// with what is heard. Positive moves the fish earlier.
+    pub sync_offset: f32,
 }
 
 impl Default for Rig {
     fn default() -> Self {
         Self {
-            joints: Joint::ALL.map(|_| JointState {
-                manual_target: 0.0,
+            fish_count: 1,
+            fish: Vec::new(),
+            selected: 0,
+            servo: [ServoParams::default(); Joint::COUNT],
+            manual: [ManualJoint {
+                target: 0.0,
                 wave: TestWave {
                     enabled: false,
                     hz: 2.0,
                 },
-                target: 0.0,
-                servo: Servo::new(ServoParams::default(), (1.0 / STEP_HZ) as f32),
-            }),
+            }; Joint::COUNT],
+            follow_song: true,
+            sync_offset: 0.0,
         }
     }
 }
 
 impl Rig {
-    pub fn position(&self, joint: Joint) -> f32 {
-        self.joints[joint.index()].servo.position()
+    /// How far ahead of the music to command a joint so that it arrives on
+    /// time: its dead time, plus half of a full swing.
+    fn lead(&self, joint: Joint) -> f32 {
+        let servo = &self.servo[joint.index()];
+        servo.delay + servo.travel_time / 2.0
+    }
+
+    /// Make the motors match the wanted number of fish and servo settings.
+    fn sync(&mut self) {
+        self.fish_count = self.fish_count.clamp(1, MAX_FISH);
+        self.fish.truncate(self.fish_count);
+        while self.fish.len() < self.fish_count {
+            self.fish.push(FishRig::new(&self.servo));
+        }
+        self.selected = self.selected.min(self.fish_count - 1);
+        for fish in &mut self.fish {
+            for joint in Joint::ALL {
+                fish.servos[joint.index()].params = self.servo[joint.index()];
+            }
+        }
     }
 }
 
-pub fn step_actuators(mut rig: ResMut<Rig>, time: Res<Time>) {
-    let now = time.elapsed_secs();
-    for joint in &mut rig.joints {
-        joint.target = if joint.wave.enabled {
-            if (now * joint.wave.hz).fract() < 0.5 {
-                1.0
+/// Advance every motor up to the present, in fixed steps.
+pub fn step_actuators(
+    mut rig: ResMut<Rig>,
+    mut audio: ResMut<AudioPanel>,
+    time: Res<Time>,
+    mut backlog: Local<f32>,
+) {
+    *backlog += time.delta_secs();
+    let steps = ((*backlog / STEP) as usize).min(MAX_STEPS_PER_FRAME);
+    *backlog = (*backlog - steps as f32 * STEP).min(STEP);
+
+    let rig = &mut *rig;
+    rig.sync();
+
+    // The song's clock and its choreography, if the fish are following one.
+    let mut song = audio.song.as_mut().and_then(|song| {
+        let choreographer = song.choreographer.as_mut()?;
+        // The cast follows the number of fish even while they are driven by
+        // hand, so the panel always shows roles for the fish on screen.
+        if choreographer.fish_count() != rig.fish_count {
+            choreographer.cast_automatically(rig.fish_count);
+        }
+        let advancing = song.player.is_playing();
+        rig.follow_song
+            .then_some((song.player.heard_secs(), advancing, choreographer))
+    });
+
+    for step in 0..steps {
+        // How long before the present this step is.
+        let ago = (steps - 1 - step) as f32 * STEP;
+        for joint in Joint::ALL {
+            let lead = rig.lead(joint);
+            let manual = rig.manual[joint.index()];
+            let by_hand = if manual.wave.enabled {
+                let wave_time = time.elapsed_secs() - ago;
+                if (wave_time * manual.wave.hz).fract() < 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
             } else {
-                0.0
+                manual.target
+            };
+
+            for (index, fish) in rig.fish.iter_mut().enumerate() {
+                let target = match &mut song {
+                    Some((heard, advancing, choreographer)) => {
+                        // While paused the song's clock stands still, so every
+                        // step aims at the same moment and the fish settle
+                        // into their pose.
+                        let song_time = *heard - if *advancing { ago } else { 0.0 };
+                        choreographer.target(index, joint, song_time + lead + rig.sync_offset)
+                    }
+                    None => by_hand,
+                };
+                fish.targets[joint.index()] = target;
+                fish.servos[joint.index()].step(target);
             }
-        } else {
-            joint.manual_target
-        };
-        joint.servo.step(joint.target);
+        }
+    }
+
+    for fish in &mut rig.fish {
+        match &song {
+            Some((heard, _, _)) => fish.record(*heard),
+            None => fish.history.clear(),
+        }
     }
 }

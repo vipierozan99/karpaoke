@@ -1,0 +1,37 @@
+[project]
+name = "karpaoke-worker"
+version = "0.1.0"
+description = "Offline song analysis for Karpaoke"
+# The ML libraries lag behind new Python releases.
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "beat-this>=1.1.0",
+    "demucs>=4.0.1",
+    "numpy",
+    "torch",
+    # Needed by beat-this. Listed here so it comes from the CPU-only index.
+    "torchaudio",
+]
+
+[project.scripts]
+karpaoke-analyse = "karpaoke_worker.analyse:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Resolve for Linux only. Demucs caps PyTorch at an old version on Intel Macs,
+# and a lock file that covers every platform applies that cap everywhere.
+[tool.uv]
+environments = ["sys_platform == 'linux'"]
+
+# CPU-only PyTorch: this machine has no CUDA GPU, and the default wheels pull
+# in several gigabytes of CUDA libraries.
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
