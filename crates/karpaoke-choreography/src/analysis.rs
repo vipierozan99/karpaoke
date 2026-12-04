@@ -174,6 +174,18 @@ impl Part {
             .copied()
             .max_by(|a, b| a.strength.total_cmp(&b.strength))
     }
+
+    /// The event that stands out most within `window` seconds of `time`.
+    pub fn most_notable_near(&self, time: f32, window: f32) -> Option<Event> {
+        let first = self
+            .events
+            .partition_point(|event| event.time < time - window);
+        self.events[first..]
+            .iter()
+            .take_while(|event| event.time <= time + window)
+            .copied()
+            .max_by(|a, b| a.salience.total_cmp(&b.salience))
+    }
 }
 
 /// The value of a `level` list at `time` seconds, blending between the two

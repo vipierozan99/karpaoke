@@ -229,6 +229,13 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
     );
     slider(&mut style.head_nod, 1.0, "", "head nod size");
     slider(&mut style.head_nod_length, 0.5, " s", "head nod length");
+    slider(&mut style.head_bump, 1.0, "", "head bump, singing");
+    slider(
+        &mut style.head_bump_share,
+        0.5,
+        "",
+        "share of beats that can bump",
+    );
     slider(&mut style.tail_flap, 1.0, "", "tail flap, dancing");
     slider(&mut style.tail_flap_singing, 1.0, "", "tail flap, singing");
     slider(&mut style.tail_flap_length, 0.5, " s", "tail flap length");

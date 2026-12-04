@@ -28,6 +28,13 @@ use crate::cast::{self, Role};
 /// How close a downbeat must be to a beat to be that beat, in seconds. The
 /// tracker reports both on the same grid, so this only absorbs rounding.
 const SAME_BEAT_SECS: f32 = 0.03;
+/// A part's notable moment counts for a beat when it is this close to it.
+const HIGHLIGHT_WINDOW_SECS: f32 = 0.08;
+/// How much more a hit counts on the first beat of a bar.
+const DOWNBEAT_WEIGHT: f32 = 1.25;
+/// Parts cut out of another part. Counting them as well would count the
+/// drums and the voice twice.
+const DERIVED_PARTS: [&str; 5] = ["kick", "snare", "hihat", "lead", "backing"];
 
 /// The numbers that shape the movement. All times are in seconds, all
 /// positions are fractions of a joint's travel.
@@ -56,8 +63,14 @@ pub struct Style {
     /// How far the head nods on the first beat of a bar while dancing, when
     /// the drums hit hard on it.
     pub head_nod: f32,
-    /// How long a nod is held.
+    /// How long a nod or a bump is held.
     pub head_nod_length: f32,
+    /// How far the head dips back on a highlight of the song while it is
+    /// turned out to sing, as a share of how far out it is.
+    pub head_bump: f32,
+    /// The share of the song's beats that can be highlights: the beats where
+    /// the most parts land a notable moment together.
+    pub head_bump_share: f32,
 
     /// How far the tail flaps on a beat while dancing, when the drums hit
     /// hard on it.
@@ -94,6 +107,8 @@ impl Default for Style {
             head_support: 0.6,
             head_nod: 0.5,
             head_nod_length: 0.2,
+            head_bump: 0.5,
+            head_bump_share: 0.15,
             tail_flap: 1.0,
             tail_flap_singing: 0.3,
             // Long enough for the default servo to finish the swing; a shorter
@@ -125,6 +140,13 @@ pub struct Choreographer {
     /// (no hit) to 1.0. Worked out with the window in `accents_window`.
     accents: HashMap<String, Vec<f32>>,
     accents_window: f32,
+    /// How much of the band lands a notable moment on each beat.
+    weights: Vec<f32>,
+    /// For each beat, how big a highlight of the song it is: 0.0 for most
+    /// beats, up to 1.0 for the biggest. Worked out with the share in
+    /// `highlights_share`.
+    highlights: Vec<f32>,
+    highlights_share: f32,
 }
 
 impl Choreographer {
@@ -133,7 +155,11 @@ impl Choreographer {
     pub fn new(analysis: Analysis, fish_count: usize) -> Self {
         let beats = mark_beats(&analysis);
         let cast = cast::auto(&analysis, fish_count);
+        let weights = weigh_beats(&analysis, &beats);
         Self {
+            weights,
+            highlights: Vec::new(),
+            highlights_share: f32::NAN,
             analysis,
             style: Style::default(),
             cast,
@@ -178,6 +204,7 @@ impl Choreographer {
             return 0.0;
         }
         self.refresh_accents();
+        self.refresh_highlights();
         let position = match joint {
             Joint::Mouth => self.mouth(fish, time),
             Joint::Head => self.head(fish, time),
@@ -264,11 +291,20 @@ impl Choreographer {
     fn head(&self, fish: usize, time: f32) -> f32 {
         let style = &self.style;
         if self.singing(fish, time).is_some() {
-            return if self.spotlight(time) == Some(fish) {
+            let out = if self.spotlight(time) == Some(fish) {
                 1.0
             } else {
                 style.head_support
             };
+            // Turned out to sing, it still marks the song's highlights: a
+            // dip back towards the plaque, as deep as the highlight is big.
+            let bump = match self.beat_before(time) {
+                Some((index, beat)) if time - beat.time < style.head_nod_length => {
+                    style.head_bump * self.highlights[index]
+                }
+                _ => 0.0,
+            };
+            return out * (1.0 - bump);
         }
         match self.beat_before(time) {
             Some((index, beat)) if beat.downbeat && time - beat.time < style.head_nod_length => {
@@ -308,6 +344,15 @@ impl Choreographer {
             .and_then(|accents| accents.get(beat))
             .copied()
             .unwrap_or(0.0);
+        // While the part it dances to rests, the fish keeps still. A song
+        // that never has that part is different: there the fish keeps time
+        // quietly throughout, or it would never dance at all.
+        let resting = self
+            .part(&self.cast[fish].accent)
+            .is_some_and(|part| !part.is_playing(self.beats[beat].time, 0.0, 0.0));
+        if resting {
+            return 0.0;
+        }
         let quiet = self.style.quiet_beat;
         quiet + (1.0 - quiet) * accent
     }
@@ -317,6 +362,15 @@ impl Choreographer {
         let after = self.beats.partition_point(|beat| beat.time <= time);
         let index = after.checked_sub(1)?;
         Some((index, self.beats[index]))
+    }
+
+    /// Pick the song's highlights again if the style has changed.
+    fn refresh_highlights(&mut self) {
+        let share = self.style.head_bump_share;
+        if self.highlights_share != share {
+            self.highlights = pick_highlights(&self.weights, share);
+            self.highlights_share = share;
+        }
     }
 
     /// Work out how hard each accent part in use hits on each beat, if the
@@ -343,6 +397,58 @@ impl Choreographer {
             self.accents.insert(role.accent.clone(), accents);
         }
     }
+}
+
+/// How much of the band lands a notable moment on each beat: for every part
+/// with a sound of its own, its most notable moment near the beat, counted
+/// by how much of the song the part is. A beat the whole band hits together,
+/// or where parts come back in after a stop, weighs most.
+fn weigh_beats(analysis: &Analysis, beats: &[Beat]) -> Vec<f32> {
+    beats
+        .iter()
+        .map(|beat| {
+            let weight: f32 = analysis
+                .present_parts()
+                .filter(|(name, _)| !DERIVED_PARTS.contains(name))
+                .filter_map(|(_, part)| {
+                    let moment = part.most_notable_near(beat.time, HIGHLIGHT_WINDOW_SECS)?;
+                    Some(part.presence * moment.salience)
+                })
+                .sum();
+            // The first beat of a bar is where a hit matters most.
+            if beat.downbeat {
+                weight * DOWNBEAT_WEIGHT
+            } else {
+                weight
+            }
+        })
+        .collect()
+}
+
+/// Pick the highlights among the beats: those in the top `share` by weight
+/// that also outweigh the beats either side, so highlights never come on
+/// neighbouring beats and a steady groove has none. Each is scored against
+/// the heaviest beat of the song.
+fn pick_highlights(weights: &[f32], share: f32) -> Vec<f32> {
+    let mut sorted = weights.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let (Some(&heaviest), false) = (sorted.last(), share <= 0.0) else {
+        return vec![0.0; weights.len()];
+    };
+    let cut = ((1.0 - share.min(1.0)) * (sorted.len() - 1) as f32) as usize;
+    let threshold = sorted[cut];
+    (0..weights.len())
+        .map(|i| {
+            let weight = weights[i];
+            let before = i.checked_sub(1).map_or(0.0, |i| weights[i]);
+            let after = weights.get(i + 1).copied().unwrap_or(0.0);
+            if weight > 0.0 && weight >= threshold && weight > before && weight >= after {
+                weight / heaviest
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// Pair each beat with whether it starts a bar.
@@ -404,8 +510,8 @@ mod tests {
     fn head_turns_out_before_a_phrase_and_lingers_after() {
         let mut fish = solo();
         assert_eq!(fish.target(0, Joint::Head, 1.9), 1.0);
-        assert_eq!(fish.target(0, Joint::Head, 3.0), 1.0);
-        assert_eq!(fish.target(0, Joint::Head, 4.2), 1.0);
+        assert_eq!(fish.target(0, Joint::Head, 3.3), 1.0);
+        assert_eq!(fish.target(0, Joint::Head, 4.3), 1.0);
         // Well clear of the phrase and of any nod.
         assert_eq!(fish.target(0, Joint::Head, 6.3), 0.0);
     }
@@ -425,9 +531,18 @@ mod tests {
     }
 
     #[test]
-    fn tail_keeps_time_but_flaps_less_without_drums() {
+    fn tail_is_still_while_the_drums_rest() {
         let mut fish = solo();
         // Beat at 8.5 s, after the drums stop.
+        assert_eq!(fish.target(0, Joint::Tail, 8.55), 0.0);
+    }
+
+    #[test]
+    fn tail_keeps_time_quietly_in_a_song_with_no_drums() {
+        let song = Song::new(10)
+            .part("vocals", 0.4, &[(2.0, 4.0)], &[])
+            .build();
+        let mut fish = Choreographer::new(song, 1);
         assert_eq!(fish.target(0, Joint::Tail, 8.55), 0.4);
     }
 
@@ -435,6 +550,22 @@ mod tests {
     fn tail_flaps_less_while_singing() {
         let mut fish = solo();
         assert_eq!(fish.target(0, Joint::Tail, 3.05), 0.3);
+    }
+
+    #[test]
+    fn head_bumps_only_where_the_band_hits_together() {
+        // The drums hit every beat; the guitar joins them on one, at 4 s.
+        let on_beats: Vec<f32> = (0..=14).map(|i| i as f32 * 0.5).collect();
+        let song = Song::new(10)
+            .part("vocals", 0.4, &[(2.0, 6.0)], &[])
+            .part("drums", 0.4, &[(0.0, 7.0)], &on_beats)
+            .part("guitar", 0.3, &[(0.0, 10.0)], &[4.0])
+            .build();
+        let mut fish = Choreographer::new(song, 1);
+        assert_eq!(fish.target(0, Joint::Head, 4.05), 0.5);
+        // An ordinary beat of the groove, and the time between beats.
+        assert_eq!(fish.target(0, Joint::Head, 3.05), 1.0);
+        assert_eq!(fish.target(0, Joint::Head, 4.3), 1.0);
     }
 
     #[test]
@@ -447,7 +578,11 @@ mod tests {
 
     #[test]
     fn widening_the_accent_window_marks_the_beats_again() {
-        let mut fish = solo();
+        // The drums play throughout but only hit at 7 s.
+        let song = Song::new(10)
+            .part("drums", 0.4, &[(0.0, 10.0)], &[7.0])
+            .build();
+        let mut fish = Choreographer::new(song, 1);
         // Beat at 7.5 s has no hit within the default window.
         assert_eq!(fish.target(0, Joint::Tail, 7.55), 0.4);
         // A window wide enough to reach the hit at 7.0 s.
@@ -469,7 +604,8 @@ mod tests {
         assert_eq!(fish.singing(1, 6.15), Some("guitar"));
         assert_eq!(fish.target(1, Joint::Mouth, 6.15), 1.0);
         assert_eq!(fish.target(1, Joint::Mouth, 6.4), 0.0);
-        assert_eq!(fish.target(1, Joint::Head, 6.15), 1.0);
+        // Between beats, so no bump is due.
+        assert_eq!(fish.target(1, Joint::Head, 6.3), 1.0);
     }
 
     #[test]
@@ -500,11 +636,12 @@ mod tests {
             .build();
         let mut fish = Choreographer::new(song, 2);
         assert_eq!(fish.spotlight(3.0), Some(0));
-        assert_eq!(fish.target(0, Joint::Head, 3.0), 1.0);
-        assert_eq!(fish.target(1, Joint::Head, 3.0), 0.6);
+        // Between beats, so no bump is due.
+        assert_eq!(fish.target(0, Joint::Head, 3.3), 1.0);
+        assert_eq!(fish.target(1, Joint::Head, 3.3), 0.6);
         // Once the lead rests, the backing fish has it.
         assert_eq!(fish.spotlight(5.0), Some(1));
-        assert_eq!(fish.target(1, Joint::Head, 5.0), 1.0);
+        assert_eq!(fish.target(1, Joint::Head, 5.3), 1.0);
     }
 
     #[test]
