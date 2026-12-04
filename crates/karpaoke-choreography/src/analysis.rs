@@ -267,6 +267,15 @@ pub(crate) mod testing {
             self
         }
 
+        /// Set the level of a part already added, from `from` to `to`
+        /// seconds.
+        pub fn level(mut self, name: &str, from: f32, to: f32, level: f32) -> Self {
+            let part = self.analysis.parts.get_mut(name).expect("part added");
+            let end = ((to * 100.0) as usize).min(part.level.len());
+            part.level[(from * 100.0) as usize..end].fill(level);
+            self
+        }
+
         pub fn build(self) -> Analysis {
             self.analysis
         }

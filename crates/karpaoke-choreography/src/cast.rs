@@ -24,6 +24,11 @@ pub fn is_voice(part: &str) -> bool {
     VOICES.contains(&part)
 }
 
+/// Whether the named part is an instrument a fish can mouth along to.
+pub fn is_instrument(part: &str) -> bool {
+    INSTRUMENTS.contains(&part)
+}
+
 /// Whether the named part is the main voice of the song.
 pub fn is_lead_voice(part: &str) -> bool {
     LEAD_VOICES.contains(&part)
@@ -67,7 +72,9 @@ impl Role {
 /// turn, leaving the lead on its own.
 ///
 /// Parts that no fish has as its main part are shared out among the fish
-/// other than the lead, as something to sing when their own part rests.
+/// other than the lead, as something to sing when their own part rests. A
+/// fish whose own part is a voice only takes them up where the song features
+/// them.
 pub fn auto(analysis: &Analysis, fish_count: usize) -> Vec<Role> {
     let present = |part: &str| analysis.part(part).is_some();
     let backing = present(BACKING_VOICE);

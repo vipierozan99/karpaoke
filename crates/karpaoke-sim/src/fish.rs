@@ -1,5 +1,6 @@
 //! The fish models: each is three hinged segments on a plaque, built from
-//! primitives, and they hang in a row.
+//! primitives, and they hang in a ring: two side by side, three in a
+//! triangle, four in a square, and so on.
 //!
 //! Each plaque faces +Z, towards the camera. A fish lies along X with its
 //! head at -X.
@@ -10,9 +11,11 @@ use karpaoke_core::Joint;
 use crate::camera::SceneArea;
 use crate::rig::{MAX_FISH, Rig};
 
-/// Distance between the centres of neighbouring plaques.
-const SPACING: f32 = 3.2;
-const PLAQUE_WIDTH: f32 = 2.8;
+/// A plaque's width and height. Every part of a fish stays inside it, seen
+/// from the front.
+const PLAQUE: Vec2 = Vec2::new(2.8, 1.5);
+/// The least space left between two plaques.
+const GAP: f32 = 0.4;
 
 /// Body colours, so the fish can be told apart. Fish number `i` on screen,
 /// in the panel and on the timeline is `i`th here.
@@ -48,7 +51,7 @@ pub struct FishAssets {
     belly: Handle<StandardMaterial>,
     white: Handle<StandardMaterial>,
     black: Handle<StandardMaterial>,
-    /// Body and fin colour for each place in the row.
+    /// Body and fin colour for each place in the ring.
     scales: [Handle<StandardMaterial>; MAX_FISH],
     fins: [Handle<StandardMaterial>; MAX_FISH],
 }
@@ -92,23 +95,56 @@ pub fn sync_fish(
     if existing.iter().count() == count {
         return;
     }
-    // Rebuilding the row is simpler than moving it, and this is rare.
+    // Rebuilding the ring is simpler than moving it, and this is rare.
     for fish in &existing {
         commands.entity(fish).despawn();
     }
-    let first_x = -SPACING * (count - 1) as f32 / 2.0;
-    for index in 0..count {
-        spawn_fish(
-            &mut commands,
-            &assets,
-            index,
-            first_x + SPACING * index as f32,
-        );
+    let (places, extent) = ring(count);
+    for (index, place) in places.into_iter().enumerate() {
+        spawn_fish(&mut commands, &assets, index, place);
     }
-    scene.row_width = SPACING * (count - 1) as f32 + PLAQUE_WIDTH;
+    scene.extent = extent;
 }
 
-fn spawn_fish(commands: &mut Commands, assets: &FishAssets, index: usize, x: f32) {
+/// Where the centre of each of `count` plaques goes on the wall, and the
+/// size of the box around them all, which is centred on the origin.
+///
+/// The plaques sit at the corners of a regular polygon with a flat top,
+/// numbered clockwise from the top left. The polygon is the smallest one
+/// that leaves [`GAP`] between every two plaques.
+fn ring(count: usize) -> (Vec<Vec2>, Vec2) {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+    let n = count as f32;
+    let corners: Vec<Vec2> = (0..count)
+        .map(|k| Vec2::from_angle(FRAC_PI_2 + PI / n - TAU * k as f32 / n))
+        .collect();
+    // Two plaques are clear of each other once they are far enough apart
+    // either sideways or up and down. The pair that needs the most room
+    // sets the size of the ring.
+    let clear = PLAQUE + GAP;
+    let mut radius: f32 = 0.0;
+    for (i, a) in corners.iter().enumerate() {
+        for b in &corners[i + 1..] {
+            let apart = (a - b).abs();
+            radius = radius.max((clear.x / apart.x).min(clear.y / apart.y));
+        }
+    }
+
+    let places: Vec<Vec2> = corners.into_iter().map(|c| c * radius).collect();
+    let (low, high) = places
+        .iter()
+        .fold((Vec2::MAX, Vec2::MIN), |(low, high), &p| {
+            (low.min(p), high.max(p))
+        });
+    let centre = (low + high) / 2.0;
+    (
+        places.into_iter().map(|p| p - centre).collect(),
+        high - low + PLAQUE,
+    )
+}
+
+fn spawn_fish(commands: &mut Commands, assets: &FishAssets, index: usize, place: Vec2) {
     let scales = &assets.scales[index];
     // A primitive stretched into shape.
     let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, at: Vec3, size: Vec3| {
@@ -134,7 +170,7 @@ fn spawn_fish(commands: &mut Commands, assets: &FishAssets, index: usize, x: f32
     commands
         .spawn((
             Fish,
-            Transform::from_xyz(x, 0.0, 0.0),
+            Transform::from_translation(place.extend(0.0)),
             Visibility::default(),
         ))
         .with_children(|fish| {
@@ -142,7 +178,7 @@ fn spawn_fish(commands: &mut Commands, assets: &FishAssets, index: usize, x: f32
                 &assets.block,
                 &assets.wood,
                 vec3(0.0, 0.0, -0.3),
-                vec3(PLAQUE_WIDTH, 1.5, 0.1),
+                PLAQUE.extend(0.1),
             ));
             fish.spawn(part(
                 &assets.ball,
@@ -212,5 +248,42 @@ pub fn pose_joints(rig: Res<Rig>, mut hinges: Query<(&Hinge, &mut Transform)>) {
         };
         let angle = fish.position(hinge.joint) * hinge.full_travel;
         transform.rotation = Quat::from_axis_angle(*hinge.axis, angle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaques_never_touch() {
+        for count in 1..=MAX_FISH {
+            let (places, extent) = ring(count);
+            assert_eq!(places.len(), count);
+            for (i, a) in places.iter().enumerate() {
+                for b in &places[i + 1..] {
+                    let apart = (a - b).abs();
+                    assert!(
+                        apart.x >= PLAQUE.x + GAP - 1e-3 || apart.y >= PLAQUE.y + GAP - 1e-3,
+                        "{count} fish: plaques at {a} and {b} are too close"
+                    );
+                }
+                let edge = a.abs() + PLAQUE / 2.0;
+                assert!(edge.x <= extent.x / 2.0 + 1e-3 && edge.y <= extent.y / 2.0 + 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn two_fish_hang_side_by_side_and_four_in_a_square() {
+        let (two, _) = ring(2);
+        assert!(two[0].x < two[1].x && (two[0].y - two[1].y).abs() < 1e-3);
+
+        let (four, _) = ring(4);
+        // Clockwise from the top left.
+        assert!(four[0].x < 0.0 && four[0].y > 0.0);
+        assert!(four[1].x > 0.0 && four[1].y > 0.0);
+        assert!(four[2].x > 0.0 && four[2].y < 0.0);
+        assert!(four[3].x < 0.0 && four[3].y < 0.0);
     }
 }

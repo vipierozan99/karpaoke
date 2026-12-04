@@ -19,7 +19,7 @@ const PIXELS_PER_LINE: f32 = 40.0;
 /// The camera's vertical field of view is Bevy's default, 45 degrees; this
 /// is the tangent of half of it.
 const HALF_FOV_TAN: f32 = 0.4142;
-/// Room left either side of the row of fish when the camera frames it.
+/// Room left around the fish when the camera frames them.
 const FRAMING_MARGIN: f32 = 1.15;
 /// Just short of straight up or down, where the view would flip.
 const MAX_PITCH: f32 = 1.5;
@@ -43,16 +43,21 @@ impl OrbitCamera {
         Transform::from_translation(rotation * Vec3::Z * self.distance).with_rotation(rotation)
     }
 
-    /// Whether both ends of a row of fish `width` wide, centred on the
-    /// origin, fall inside a view `aspect` times as wide as it is tall.
-    fn sees_row(&self, width: f32, aspect: f32) -> bool {
+    /// Whether every corner of a wall of fish `extent` in size, centred on
+    /// the origin, falls inside a view `aspect` times as wide as it is tall.
+    fn sees_all(&self, extent: Vec2, aspect: f32) -> bool {
         let to_camera = self.transform().to_matrix().inverse();
-        let reach = width / 2.0 * FRAMING_MARGIN;
-        [-reach, reach].into_iter().all(|x| {
-            let end = to_camera.transform_point3(Vec3::X * x);
-            // The camera looks down its own -Z.
-            end.z < 0.0 && end.x.abs() <= -end.z * HALF_FOV_TAN * aspect
-        })
+        let reach = extent / 2.0 * FRAMING_MARGIN;
+        [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+            .into_iter()
+            .all(|(x, y)| {
+                let corner = to_camera.transform_point3(vec3(x * reach.x, y * reach.y, 0.0));
+                // The camera looks down its own -Z.
+                let half_height = -corner.z * HALF_FOV_TAN;
+                corner.z < 0.0
+                    && corner.x.abs() <= half_height * aspect
+                    && corner.y.abs() <= half_height
+            })
     }
 }
 
@@ -62,8 +67,8 @@ impl OrbitCamera {
 pub struct SceneArea {
     /// Height of the panel docked to the bottom edge, in logical pixels.
     pub bottom_panel: f32,
-    /// Width of the row of fish, in world units.
-    pub row_width: f32,
+    /// Width and height of the wall of fish, in world units.
+    pub extent: Vec2,
 }
 
 pub fn spawn(mut commands: Commands, mut egui_settings: ResMut<EguiGlobalSettings>) {
@@ -95,12 +100,12 @@ pub fn spawn(mut commands: Commands, mut egui_settings: ResMut<EguiGlobalSetting
 }
 
 /// Keep the fish in the part of the window the docked panels leave free,
-/// and step back far enough to see the whole row when it changes width.
+/// and step back far enough to see all the fish when their number changes.
 pub fn fit_scene(
     area: Res<SceneArea>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&mut Camera, &mut OrbitCamera, &mut Transform)>,
-    mut framed: Local<(f32, UVec2)>,
+    mut framed: Local<(Vec2, UVec2)>,
 ) {
     let (mut camera, mut orbit, mut transform) = camera.into_inner();
     let covered = (area.bottom_panel * window.scale_factor()) as u32;
@@ -125,15 +130,15 @@ pub fn fit_scene(
         camera.viewport = Some(viewport);
     }
 
-    // Only when the row or the space for it changes, so zooming by hand is
+    // Only when the fish or the space for them changes, so zooming by hand is
     // left alone otherwise.
-    if *framed != (area.row_width, size) {
-        *framed = (area.row_width, size);
+    if *framed != (area.extent, size) {
+        *framed = (area.extent, size);
         let aspect = size.x as f32 / size.y as f32;
         orbit.distance = DEFAULT_DISTANCE;
-        // Seen from an angle the near end of the row looms large, so there is
-        // no simple formula: step back until both ends are in view.
-        while orbit.distance < DISTANCE_RANGE.1 && !orbit.sees_row(area.row_width, aspect) {
+        // Seen from an angle the near side looms large, so there is no
+        // simple formula: step back until every corner is in view.
+        while orbit.distance < DISTANCE_RANGE.1 && !orbit.sees_all(area.extent, aspect) {
             orbit.distance *= 1.05;
         }
         *transform = orbit.transform();

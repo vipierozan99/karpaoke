@@ -142,6 +142,14 @@ what. It works for any number of fish.
 - **Ensemble rules:** instruments give way to voices. The fish with the
   spotlight turns its head out fully and the other singers turn less. Dancing
   fish flap their tails on alternate beats.
+- **Solos:** a fish that is there for a voice mouths an instrument only where
+  the song features it: a stretch of four seconds or more with no voice, in
+  which the instrument plays clearly louder than it does under the voice.
+- **Highlights:** a singing fish dips its head on the beats that outweigh the
+  bars around them: a band hit, a section starting, parts coming back in
+  after a stop. A groove that repeats has none.
+- **Resting with the drums:** the tail and the dancing nod keep still while
+  the part a fish dances to rests.
 - **By hand:** the simulator has a part picker per fish, to try other casts.
 
 Still to do: phrase-level trading (call and response between fish), and
@@ -239,8 +247,9 @@ beats, and commanded versus simulated joint positions for the selected fish.
   frame time.
 - **Sync offset:** the display adds a frame or two that speakers do not.
   Calibrate with a click track and a flash.
-- **Multiple fish (built):** one to six fish in a row, each with its own
-  motors, cast automatically or by hand.
+- **Multiple fish (built):** one to six fish in a ring (two side by side,
+  three in a triangle, four in a square), each with its own motors, cast
+  automatically or by hand.
 
 ### What it cannot show
 
