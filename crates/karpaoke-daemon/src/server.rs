@@ -108,8 +108,12 @@ fn listen(number: u64, reader: UnixStream, lead: &Mutex<Pose>, stage: &Mutex<Sta
         match serde_json::from_str::<Command>(&text) {
             Ok(Command::Lead(new)) => *lock(lead) = new,
             Ok(command) => {
-                debug!("Client {number}: {command:?}");
-                lock(stage).apply(command);
+                let said = format!("{command:?}");
+                if lock(stage).apply(command) {
+                    info!("Client {number} changed the show: {said}");
+                } else {
+                    debug!("Client {number} changed nothing: {said}");
+                }
             }
             Err(e) => warn!("Client {number} said something unclear: {e}"),
         }

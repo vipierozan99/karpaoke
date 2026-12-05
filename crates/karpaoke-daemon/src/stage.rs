@@ -10,7 +10,7 @@ use karpaoke_choreography::{Analysis, Choreographer, Style};
 use karpaoke_core::Joint;
 use karpaoke_link::{Command, Frames, MAX_FISH, Pose, Show, Song};
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 /// Steps per batch of frames, and the time between them: 200 ms ahead.
 pub const STEPS: usize = 20;
@@ -93,10 +93,12 @@ impl Stage {
     }
 
     /// Carry out what a client asked for. A client's lead is its own
-    /// business, not the show's, so it is not handled here.
-    pub fn apply(&mut self, command: Command) {
+    /// business, not the show's, so it is not handled here. Gives whether
+    /// the show changed: a client may well send what is already so.
+    pub fn apply(&mut self, command: Command) -> bool {
+        let before = self.show();
         match command {
-            Command::Lead(_) => return,
+            Command::Lead(_) => return false,
             Command::Style(style) => self.saved.style = style,
             Command::FishCount(count) => self.saved.fish_count = count.clamp(1, MAX_FISH),
             Command::Cast(cast) => {
@@ -113,8 +115,12 @@ impl Stage {
                 choreographer.cast_automatically(self.saved.fish_count);
             }
         }
+        if self.show() == before {
+            return false;
+        }
         self.version += 1;
         self.save();
+        true
     }
 
     pub fn show(&self) -> Show {
@@ -175,10 +181,10 @@ impl Stage {
             .map_or(Ok(()), fs::create_dir_all)
             .and_then(|()| fs::write(path, text));
         match written {
-            Ok(()) => info!(
-                "Show set: {} fish; saved to {}.",
-                self.saved.fish_count,
-                path.display()
+            Ok(()) => debug!(
+                "Show saved to {}: {} fish.",
+                path.display(),
+                self.saved.fish_count
             ),
             Err(e) => warn!("Could not save the show to {}: {e}", path.display()),
         }
@@ -301,8 +307,12 @@ mod tests {
         assert_eq!((show.fish_count, show.cast.len()), (3, 3));
         assert_eq!(show.style.tail_flap, 0.25);
 
-        // A cast for the wrong number of fish is ignored.
-        stage.apply(Command::Cast(vec![karpaoke_choreography::Role::dancer()]));
+        // What is already so, or a cast for the wrong number of fish,
+        // changes nothing.
+        let version = stage.version;
+        assert!(!stage.apply(Command::FishCount(3)));
+        assert!(!stage.apply(Command::Cast(vec![karpaoke_choreography::Role::dancer()])));
+        assert_eq!(stage.version, version);
         assert_eq!(stage.show().cast.len(), 3);
 
         let again = Stage::new(Some(path.clone()));

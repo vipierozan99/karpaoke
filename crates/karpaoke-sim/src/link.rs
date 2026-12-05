@@ -187,10 +187,16 @@ pub fn send_changes(mut link: ResMut<Link>, audio: Res<AudioPanel>, rig: Res<Rig
         show.fish_count = rig.fish_count;
         commands.push(Command::FishCount(rig.fish_count));
     }
+    // Only the daemon's own song: the one open here may be the last one,
+    // while the daemon has none on stage, and a cast sent for it would be
+    // turned down, and sent again, for ever.
     let mirror = audio
         .song
         .as_ref()
-        .filter(|song| song.followed.is_some())
+        .filter(|song| {
+            song.followed.is_some()
+                && song.followed.as_ref() == show.song.as_ref().map(|song| &song.directory)
+        })
         .and_then(|song| song.choreographer.as_ref());
     if let Some(choreographer) = mirror {
         if choreographer.style != show.style {
