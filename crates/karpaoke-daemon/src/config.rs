@@ -51,6 +51,8 @@ pub struct Analysis {
     /// The worker's project directory. Empty means the worker in the
     /// checkout the daemon was built from.
     pub worker: String,
+    /// How many cores the worker may use; 0 means all of them.
+    pub threads: usize,
 }
 
 impl Default for Analysis {
@@ -58,6 +60,7 @@ impl Default for Analysis {
         Self {
             enabled: true,
             worker: String::new(),
+            threads: 2,
         }
     }
 }

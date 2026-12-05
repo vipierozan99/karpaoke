@@ -101,7 +101,9 @@ pub struct AudioPanel {
 
 impl AudioPanel {
     /// Open `path`, or ask the user for a file if `None`, without blocking.
-    /// The current track keeps playing until the new one is ready.
+    /// The current track keeps playing until the new one is ready. Once it
+    /// is, following the media player stops, or it would put its own song
+    /// back.
     pub fn open(&mut self, path: Option<PathBuf>) {
         self.following_to = None;
         self.load(move |tx| {
@@ -167,6 +169,9 @@ impl AudioPanel {
             match report {
                 Ok(Loading::Picked(name)) => self.loading_name = Some(name),
                 Ok(Loading::Done(Ok(song))) => {
+                    if song.followed.is_none() {
+                        self.follow = false;
+                    }
                     self.song = Some(*song);
                     self.scrub = None;
                     self.loading = None;
@@ -189,12 +194,13 @@ impl AudioPanel {
     }
 }
 
-/// Open the file named on the command line, if there is one.
+/// Open the file named on the command line, if there is one; else follow
+/// the media player, as the simulator does from the start.
 pub fn open_from_args(mut panel: ResMut<AudioPanel>) {
     match std::env::args_os().nth(1) {
         Some(flag) if flag == "--follow" => panel.follow = true,
         Some(path) => panel.open(Some(path.into())),
-        None => {}
+        None => panel.follow = true,
     }
 }
 

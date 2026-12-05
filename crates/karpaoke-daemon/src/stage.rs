@@ -38,7 +38,7 @@ struct Saved {
 impl Default for Saved {
     fn default() -> Self {
         Self {
-            fish_count: 1,
+            fish_count: 3,
             style: Style::default(),
         }
     }

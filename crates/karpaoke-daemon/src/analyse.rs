@@ -1,9 +1,9 @@
 //! Analysing kept recordings with the worker, one at a time, away from the
 //! loop that follows the player.
 //!
-//! Analysis takes about as long as the song and keeps every core busy, so
-//! the worker runs at the lowest priority: the player and the recording of
-//! the next song come first.
+//! Analysis takes a few minutes a song, so the worker runs at the lowest
+//! priority and on only a few cores: the player, the recording of the next
+//! song and whatever else the machine is doing come first.
 
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
@@ -42,8 +42,9 @@ struct Running {
 
 impl Analyser {
     /// Start the thread. `worker` is the worker's project directory; empty
-    /// means the one in this checkout.
-    pub fn start(worker: &str) -> Self {
+    /// means the one in this checkout. The worker uses up to `threads`
+    /// cores; 0 means all of them.
+    pub fn start(worker: &str, threads: usize) -> Self {
         let worker = if worker.is_empty() {
             PathBuf::from(CHECKOUT_WORKER)
         } else {
@@ -56,7 +57,7 @@ impl Analyser {
             .name("analyser".into())
             .spawn(move || {
                 for directory in waiting {
-                    analyse(&worker, &directory, &shared);
+                    analyse(&worker, threads, &directory, &shared);
                 }
             })
             .expect("a thread can be started");
@@ -103,7 +104,7 @@ pub fn unanalysed(cache: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, directory)| directory).collect()
 }
 
-fn analyse(worker: &Path, directory: &Path, running: &Mutex<Running>) {
+fn analyse(worker: &Path, threads: usize, directory: &Path, running: &Mutex<Running>) {
     let lock = || running.lock().unwrap_or_else(PoisonError::into_inner);
     let name = song_name(directory);
     let partial = directory.join(PARTIAL_ANALYSIS_NAME);
@@ -130,6 +131,13 @@ fn analyse(worker: &Path, directory: &Path, running: &Mutex<Running>) {
         // A group of its own, so that stopping the daemon can stop all of
         // it, and a Ctrl-C meant for the daemon does not reach it first.
         .process_group(0);
+    if threads > 0 {
+        // PyTorch, and the libraries under NumPy, take as many threads as
+        // these say, instead of one per core.
+        for variable in ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"] {
+            command.env(variable, threads.to_string());
+        }
+    }
     let child = {
         let mut running = lock();
         if running.stopping {

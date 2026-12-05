@@ -215,7 +215,7 @@ mod tests {
                 }
             }
         };
-        assert_eq!(next_show().fish_count, 1);
+        assert_eq!(next_show().fish_count, 3);
         client
             .write_all(line(&Command::FishCount(4)).as_bytes())
             .unwrap();

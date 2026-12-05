@@ -160,14 +160,15 @@ find the position to about a hundredth of a second, works out what every fish
 does, and sends the joint targets a fraction of a second ahead to whoever
 connects to its socket, `$XDG_RUNTIME_DIR/karpaoke/daemon.sock`.
 
-The simulator is one such client. Start it with `--follow`, or tick **Follow
-the media player** in its audio panel, and the fish perform the song playing
-in the media player. The number of fish, the cast and the style set in its
-panels go to the daemon, which keeps the number of fish and the style for next
-time in `~/.local/state/karpaoke/show.json`.
+The simulator is one such client. It starts following the media player, so
+its fish (three, at first) perform the song playing there; opening a file in
+it stops that, and **Follow the media player** in its audio panel starts it
+again. The number of fish, the cast and the style set in its panels go to the
+daemon, which keeps the number of fish and the style for next time in
+`~/.local/state/karpaoke/show.json`.
 
 ```sh
-cargo run -p karpaoke-sim -- --follow
+cargo run -p karpaoke-sim
 cargo run -p karpaoke-daemon -- status   # print what the daemon sends
 ```
 

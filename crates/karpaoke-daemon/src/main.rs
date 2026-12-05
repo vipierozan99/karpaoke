@@ -90,7 +90,7 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("Could not reach the session bus: {e}"))?;
     clear_partials(&cache);
     let analyser = config.analysis.enabled.then(|| {
-        let analyser = Analyser::start(&config.analysis.worker);
+        let analyser = Analyser::start(&config.analysis.worker, config.analysis.threads);
         let waiting = analyse::unanalysed(&cache);
         if !waiting.is_empty() {
             info!("Recordings waiting to be analysed: {}.", waiting.len());

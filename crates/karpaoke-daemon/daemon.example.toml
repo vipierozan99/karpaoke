@@ -40,3 +40,6 @@ enabled = true
 # The worker's project directory. Leave empty for the worker in the checkout
 # the daemon was built from.
 worker = ""
+# How many cores the worker may use; 0 means all of them. Fewer is slower, but
+# leaves the rest of the machine alone. Songs are analysed one at a time.
+threads = 2

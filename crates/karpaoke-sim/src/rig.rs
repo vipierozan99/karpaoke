@@ -117,7 +117,7 @@ pub struct Rig {
 impl Default for Rig {
     fn default() -> Self {
         Self {
-            fish_count: 1,
+            fish_count: 3,
             fish: Vec::new(),
             selected: 0,
             servo: [ServoParams::default(); Joint::COUNT],
