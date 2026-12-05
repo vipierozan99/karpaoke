@@ -165,8 +165,15 @@ what. It works for any number of fish.
   - *Metric weight:* a move is sized by where its hit falls in the bar: the
     first beat most, then the middle of the bar, the other beats, the half
     beats and the quarters.
-  - *Phrases:* bars are counted in fours, and in the last bar of a phrase,
-    where fills come, a hit outside the groove needs to stand out less.
+  - *Phrases:* found from where the song changes. Each bar is scored by how
+    much the mix changes at its start (a voice starting or stopping, the
+    drums coming in), and the song is cut into phrases that start on the
+    big changes and are four bars long wherever they can be. In the last
+    bar of a phrase, where fills come, a hit outside the groove needs to
+    stand out less. The timeline marks where each phrase starts.
+  - *Mended bars:* where the beat tracker marks two beats as the start of
+    the same bar, so that a bar of four comes out as one and three, the
+    pieces are put back together.
 - **Beats, not seconds:** anything that describes the music (how long a rest
   is, which hits belong together, how long to hold still) is measured in
   beats of the song's own tempo, taken from the beats around that moment.

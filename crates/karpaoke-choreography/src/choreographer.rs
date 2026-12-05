@@ -24,7 +24,7 @@ use karpaoke_core::Joint;
 
 use crate::analysis::{Analysis, Part, level_at};
 use crate::cast::{self, Role};
-use crate::rhythm::{Feel, Hit, Rhythm};
+use crate::rhythm::{self, Feel, Hit, Rhythm};
 
 /// How close a downbeat must be to a beat to be that beat, in seconds. The
 /// tracker reports both on the same grid, so this only absorbs rounding.
@@ -563,7 +563,7 @@ fn pick_highlights(weights: &[f32], standout: f32) -> Vec<f32> {
 /// Pair each beat with whether it starts a bar.
 fn mark_beats(analysis: &Analysis) -> Vec<Beat> {
     let downbeats = &analysis.beats.downbeats;
-    analysis
+    let mut beats: Vec<Beat> = analysis
         .beats
         .times
         .iter()
@@ -576,7 +576,9 @@ fn mark_beats(analysis: &Analysis) -> Vec<Beat> {
                 .is_some_and(|&d| d <= time + SAME_BEAT_SECS);
             Beat { time, downbeat }
         })
-        .collect()
+        .collect();
+    rhythm::mend_bars(&mut beats);
+    beats
 }
 
 #[cfg(test)]
@@ -676,8 +678,9 @@ mod tests {
         let mut fish = Choreographer::new(song, 1);
         assert_eq!(fish.target(0, Joint::Tail, 6.3), 1.0);
         assert_eq!(fish.target(0, Joint::Tail, 6.2), 0.0);
-        // A hit that does not stand out is left alone.
-        fish.style.hit_salience = 1.1;
+        // A hit that does not stand out is left alone, even in the last bar
+        // of a phrase, where less is asked of it.
+        fish.style.hit_salience = 1.5;
         assert_eq!(fish.target(0, Joint::Tail, 6.3), 0.0);
     }
 

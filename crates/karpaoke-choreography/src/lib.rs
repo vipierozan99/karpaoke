@@ -7,6 +7,7 @@
 mod analysis;
 pub mod cast;
 mod choreographer;
+mod phrase;
 mod rhythm;
 
 pub use analysis::{Analysis, Beats, Event, Part};

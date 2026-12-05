@@ -44,6 +44,8 @@ const EXTRA_HIT: Color32 = Color32::from_rgb(245, 245, 245);
 const UNCAST: Color32 = Color32::from_rgb(125, 125, 125);
 const BEAT: Color32 = Color32::from_rgb(80, 80, 115);
 const DOWNBEAT: Color32 = Color32::from_rgb(170, 170, 255);
+/// The first beat of a phrase.
+const PHRASE: Color32 = Color32::from_rgb(255, 235, 150);
 const WANTED: Color32 = Color32::from_rgb(160, 160, 160);
 const NOW: Color32 = Color32::from_rgb(235, 235, 235);
 const JOINT_COLOURS: [Color32; Joint::COUNT] = [
@@ -229,6 +231,11 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
                 if in_window(beat.time) {
                     let colour = if beat.downbeat { DOWNBEAT } else { BEAT };
                     plot.vline(VLine::new("", beat.time as f64).color(colour).width(1.0));
+                }
+            }
+            for &phrase in rhythm.phrases() {
+                if in_window(phrase) {
+                    plot.vline(VLine::new("", phrase as f64).color(PHRASE).width(2.0));
                 }
             }
 
