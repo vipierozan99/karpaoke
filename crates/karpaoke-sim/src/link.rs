@@ -175,7 +175,7 @@ pub fn send_changes(mut link: ResMut<Link>, audio: Res<AudioPanel>, rig: Res<Rig
     }
     let motors = karpaoke_link::Rig {
         delay: Joint::ALL.map(|joint| rig.lead(joint) + rig.sync_offset),
-        limits: None,
+        limits: Some(rig.limits()),
     };
     if link.rig.as_ref() != Some(&motors) {
         link.send(&Command::Rig(motors.clone()));

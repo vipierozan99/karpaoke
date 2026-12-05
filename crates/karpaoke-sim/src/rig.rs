@@ -139,7 +139,15 @@ impl Rig {
     /// time: its dead time, plus half of a full swing.
     pub fn lead(&self, joint: Joint) -> f32 {
         let servo = &self.servo[joint.index()];
-        servo.delay + servo.travel_time / 2.0
+        servo.delay + servo.limits.time_for(1.0) / 2.0
+    }
+
+    /// What the motors can do, the same on every fish.
+    pub fn limits(&self) -> karpaoke_core::Limits {
+        karpaoke_core::Limits {
+            joints: self.servo.map(|servo| servo.limits),
+            exclusive: Vec::new(),
+        }
     }
 
     /// Make the motors match the wanted number of fish and servo settings.

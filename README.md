@@ -41,7 +41,7 @@ media player ──► daemon ─────┤ (records a song's first whole l
         song playing, which finds its place by sound and sends the targets
                                                    │
                                                    ▼
-        simulator (Rust): actuator model (servo delay + top speed),
+        simulator (Rust): actuator model (delay, top speed, accel),
         3D fish, tuning panel, debug timeline
 ```
 
@@ -61,9 +61,10 @@ media player ──► daemon ─────┤ (records a song's first whole l
    dancing fish change figure from phrase to phrase: all together, split
    between kick and snare, or trading bars. They dance smaller in the thinner
    sections of the song, and at half time where it is fast.
-4. **Actuators.** The joint targets pass through a servo model (a start delay
-   and a top speed) before they are drawn, so the screen doesn't make the
-   choreography look better than real motors would.
+4. **Actuators.** The joint targets pass through a motor model (a start
+   delay, a top speed and an acceleration) before they are drawn, so the
+   screen doesn't make the choreography look better than real motors would.
+   The simulator tells the daemon these limits, as a real fish will.
 
 [Demucs]: https://github.com/facebookresearch/demucs
 [Beat This]: https://github.com/CPJKU/beat_this
@@ -73,7 +74,7 @@ media player ──► daemon ─────┤ (records a song's first whole l
 | Path                            | What it is                                                        |
 | ------------------------------- | ----------------------------------------------------------------- |
 | `crates/karpaoke-core`          | Joint and joint-target types. No audio or graphics dependencies.  |
-| `crates/karpaoke-actuator`      | Deterministic, fixed-step servo model.                            |
+| `crates/karpaoke-actuator`      | Deterministic, fixed-step motor model.                            |
 | `crates/karpaoke-choreography`  | Loads an analysis, casts fish, reads the rhythm, computes joints. |
 | `crates/karpaoke-sim`           | The Bevy app: 3D fish ring, audio player, tuning panel, timeline. |
 | `crates/karpaoke-daemon`        | Follows your media player, records, and performs songs by sound.  |

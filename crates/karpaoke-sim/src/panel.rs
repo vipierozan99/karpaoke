@@ -183,10 +183,21 @@ fn draw_joints(ui: &mut egui::Ui, rig: &mut Rig, following: bool) {
                         .text("delay"),
                 );
                 ui.add(
-                    egui::Slider::new(&mut servo.travel_time, 0.0..=1.0)
-                        .suffix(" s")
-                        .text("full travel time"),
+                    egui::Slider::new(&mut servo.limits.max_speed, 1.0..=30.0)
+                        .logarithmic(true)
+                        .suffix(" travels/s")
+                        .text("top speed"),
                 );
+                ui.add(
+                    egui::Slider::new(&mut servo.limits.max_accel, 10.0..=3000.0)
+                        .logarithmic(true)
+                        .suffix(" travels/s²")
+                        .text("acceleration"),
+                );
+                ui.label(format!(
+                    "full travel in {:.0} ms",
+                    servo.limits.time_for(1.0) * 1000.0
+                ));
             });
         });
         ui.separator();

@@ -3519,6 +3519,9 @@ dependencies = [
 [[package]]
 name = "karpaoke-actuator"
 version = "0.1.0"
+dependencies = [
+ "karpaoke-core",
+]
 
 [[package]]
 name = "karpaoke-choreography"
