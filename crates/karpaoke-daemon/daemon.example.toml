@@ -12,8 +12,9 @@ poll_secs = 0.1
 # environment variable overrides this.
 log_level = "info"
 
-# Show an icon in the system tray, with a menu to turn recording on and off,
-# open the simulator and stop the daemon. GNOME shows tray icons only with
+# Show an icon in the system tray, with a menu to turn recording and the
+# sending of the choreography on and off, open the simulator and stop the
+# daemon. GNOME shows tray icons only with
 # the AppIndicator extension.
 tray = true
 

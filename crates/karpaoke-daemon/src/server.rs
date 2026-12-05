@@ -33,12 +33,19 @@ struct Client {
 }
 
 /// Listen on `path` and serve `stage` to whoever connects, until `stop`.
+/// While `sending` is off, the fish are sent their rest pose instead of the
+/// show's.
 ///
 /// # Errors
 ///
 /// If another daemon is already listening there, or the socket cannot be
 /// made. The error is a message fit to show the user.
-pub fn start(path: &Path, stage: Arc<Mutex<Stage>>, stop: Arc<AtomicBool>) -> Result<(), String> {
+pub fn start(
+    path: &Path,
+    stage: Arc<Mutex<Stage>>,
+    sending: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
     if UnixStream::connect(path).is_ok() {
         return Err(format!(
             "Another karpaoke-daemon is already listening on {}.",
@@ -65,7 +72,7 @@ pub fn start(path: &Path, stage: Arc<Mutex<Stage>>, stop: Arc<AtomicBool>) -> Re
         .name("show".into())
         .spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                send_all(&clients, &stage);
+                send_all(&clients, &stage, sending.load(Ordering::Relaxed));
                 thread::sleep(EVERY);
             }
         })
@@ -123,8 +130,9 @@ fn listen(number: u64, reader: UnixStream, lead: &Mutex<Pose>, stage: &Mutex<Sta
 
 /// Send every client what it has not seen of the show, and its next
 /// stretch of targets. A client that cannot take them now is dropped: the
-/// show does not wait for anyone.
-fn send_all(clients: &Mutex<Vec<Client>>, stage: &Mutex<Stage>) {
+/// show does not wait for anyone. Unless `sending`, every pose is the rest
+/// pose, but the place in the song still goes out.
+fn send_all(clients: &Mutex<Vec<Client>>, stage: &Mutex<Stage>, sending: bool) {
     let mut clients = lock(clients);
     if clients.is_empty() {
         return;
@@ -138,7 +146,10 @@ fn send_all(clients: &Mutex<Vec<Client>>, stage: &Mutex<Stage>) {
             client.sent = Some(stage.version);
         }
         let lead = *lock(&client.lead);
-        if let Some(frames) = stage.frames(now, lead) {
+        if let Some(mut frames) = stage.frames(now, lead) {
+            if !sending {
+                rest(&mut frames);
+            }
             text.push_str(&line(&Message::Frames(frames)));
         }
         match client.writer.write_all(text.as_bytes()) {
@@ -153,6 +164,13 @@ fn send_all(clients: &Mutex<Vec<Client>>, stage: &Mutex<Stage>) {
             }
         }
     });
+}
+
+/// Every fish at rest, at every step.
+fn rest(frames: &mut karpaoke_link::Frames) {
+    for pose in frames.poses.iter_mut().flatten() {
+        *pose = [0.0; karpaoke_core::Joint::COUNT];
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -174,8 +192,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!("karpaoke-test-{}.sock", std::process::id()));
         let stage = Arc::new(Mutex::new(Stage::new(None)));
         let stop = Arc::new(AtomicBool::new(false));
-        start(&path, Arc::clone(&stage), Arc::clone(&stop)).unwrap();
-        assert!(start(&path, Arc::clone(&stage), Arc::clone(&stop)).is_err());
+        let sending = Arc::new(AtomicBool::new(true));
+        start(
+            &path,
+            Arc::clone(&stage),
+            Arc::clone(&sending),
+            Arc::clone(&stop),
+        )
+        .unwrap();
+        assert!(start(&path, Arc::clone(&stage), sending, Arc::clone(&stop)).is_err());
 
         let mut client = UnixStream::connect(&path).unwrap();
         client

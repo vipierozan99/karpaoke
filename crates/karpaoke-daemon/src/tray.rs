@@ -1,6 +1,7 @@
 //! The daemon's icon in the system tray: it shows that the daemon is
-//! running and what it is doing, and its menu turns recording on and off,
-//! opens the simulator and stops the daemon.
+//! running and what it is doing, and its menu turns recording and the
+//! sending of the choreography on and off, opens the simulator and stops
+//! the daemon.
 //!
 //! The icon is a `StatusNotifierItem` on the session bus. KDE and most other
 //! desktops show it as is; GNOME needs the `AppIndicator` extension. Without
@@ -59,13 +60,21 @@ pub enum Doing {
     },
 }
 
+/// What the tray's menu turns on and off.
+pub struct Switches {
+    /// Whether new songs are recorded. The main loop reads it.
+    pub recording: Arc<AtomicBool>,
+    /// Whether the fish are sent the choreography, or their rest pose. The
+    /// server reads it.
+    pub sending: Arc<AtomicBool>,
+    /// Set to stop the daemon.
+    pub stop: Arc<AtomicBool>,
+}
+
 struct Tray {
     status: Status,
-    /// Whether new songs are recorded. The main loop reads it.
-    recording: Arc<AtomicBool>,
-    /// Set to stop the daemon.
-    stop: Arc<AtomicBool>,
-    /// The fish in colour, for a performance, and faded, for the rest.
+    switches: Switches,
+    /// The fish in colour, while a song plays, and faded, while none does.
     lit: Vec<Icon>,
     faded: Vec<Icon>,
 }
@@ -84,10 +93,10 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        if matches!(self.status.doing, Doing::Performing { .. }) {
-            self.lit.clone()
-        } else {
+        if self.status.doing == Doing::Nothing {
             self.faded.clone()
+        } else {
+            self.lit.clone()
         }
     }
 
@@ -116,14 +125,20 @@ impl ksni::Tray for Tray {
         menu.push(
             CheckmarkItem {
                 label: "Record new songs".into(),
-                checked: self.recording.load(Ordering::Relaxed),
+                checked: self.switches.recording.load(Ordering::Relaxed),
                 activate: Box::new(|tray: &mut Self| {
-                    let on = !tray.recording.load(Ordering::Relaxed);
-                    tray.recording.store(on, Ordering::Relaxed);
-                    info!(
-                        "Recording new songs turned {} from the tray.",
-                        if on { "on" } else { "off" }
-                    );
+                    flip(&tray.switches.recording, "Recording new songs");
+                }),
+                ..CheckmarkItem::default()
+            }
+            .into(),
+        );
+        menu.push(
+            CheckmarkItem {
+                label: "Send the fish the choreography".into(),
+                checked: self.switches.sending.load(Ordering::Relaxed),
+                activate: Box::new(|tray: &mut Self| {
+                    flip(&tray.switches.sending, "Sending the choreography");
                 }),
                 ..CheckmarkItem::default()
             }
@@ -144,7 +159,7 @@ impl ksni::Tray for Tray {
                 icon_name: "application-exit".into(),
                 activate: Box::new(|tray: &mut Self| {
                     info!("Asked to stop from the tray.");
-                    tray.stop.store(true, Ordering::Relaxed);
+                    tray.switches.stop.store(true, Ordering::Relaxed);
                 }),
                 ..StandardItem::default()
             }
@@ -173,8 +188,20 @@ impl Tray {
             Doing::Performing { by_sound: false } => Some("Performing, by the player's clock"),
         };
         lines.extend(doing.map(str::to_owned));
+        if !self.switches.sending.load(Ordering::Relaxed) {
+            lines.push("The fish are at rest".into());
+        }
         lines
     }
+}
+
+/// Turn `switch` the other way, and say so.
+fn flip(switch: &AtomicBool, what: &str) {
+    let on = !switch.fetch_xor(true, Ordering::Relaxed);
+    info!(
+        "{what} turned {} from the tray.",
+        if on { "on" } else { "off" }
+    );
 }
 
 /// The running tray icon.
@@ -185,10 +212,9 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    /// Put the icon in the tray. `recording` is turned on and off from its
-    /// menu, and `stop` set to stop the daemon. None if the session bus
-    /// will not have it.
-    pub fn start(recording: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Option<Self> {
+    /// Put the icon in the tray, with a menu to work `switches`. None if
+    /// the session bus will not have it.
+    pub fn start(switches: Switches) -> Option<Self> {
         let (lit, faded) = match icons() {
             Ok(icons) => icons,
             Err(e) => {
@@ -198,8 +224,7 @@ impl TrayIcon {
         };
         let tray = Tray {
             status: Status::default(),
-            recording,
-            stop,
+            switches,
             lit,
             faded,
         };
@@ -325,12 +350,23 @@ mod tests {
     fn the_menu_says_what_the_daemon_is_doing() {
         let mut tray = Tray {
             status: Status::default(),
-            recording: Arc::new(AtomicBool::new(true)),
-            stop: Arc::new(AtomicBool::new(false)),
-            lit: Vec::new(),
+            switches: Switches {
+                recording: Arc::new(AtomicBool::new(true)),
+                sending: Arc::new(AtomicBool::new(true)),
+                stop: Arc::new(AtomicBool::new(false)),
+            },
+            lit: vec![Icon {
+                width: 1,
+                height: 1,
+                data: vec![255, 255, 93, 71],
+            }],
             faded: Vec::new(),
         };
         assert_eq!(tray.lines(), ["Waiting for a player"]);
+        assert!(
+            ksni::Tray::icon_pixmap(&tray).is_empty(),
+            "faded with no song"
+        );
         tray.status = Status {
             player: Following::Player("spotify".into()),
             song: Some("Alfie Templeman - Things I Thought Were Mine".into()),
@@ -344,5 +380,10 @@ mod tests {
                 "Performing, in step with its sound"
             ]
         );
+        flip(&tray.switches.sending, "Sending");
+        assert_eq!(tray.lines().last().unwrap(), "The fish are at rest");
+        // Lit while a song plays, performed or not.
+        tray.status.doing = Doing::Listening;
+        assert_eq!(ksni::Tray::icon_pixmap(&tray).len(), 1);
     }
 }

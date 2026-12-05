@@ -55,6 +55,11 @@ const RECORDING_NAME: &str = "recording.wav";
 const ANALYSIS_NAME: &str = "analysis.json";
 /// The name an analysis has while the worker is still writing it.
 const PARTIAL_ANALYSIS_NAME: &str = "analysis.partial.json";
+/// How often to try again to follow a song that is playing by its sound,
+/// after finding no analysis or after its sound stopped coming, in seconds.
+const RETRY_PERFORMANCE_SECS: f64 = 2.0;
+/// And after it could not be followed for some other reason.
+const RETRY_FAILED_PERFORMANCE_SECS: f64 = 30.0;
 /// An answer from the player that took longer than this is worth a remark.
 const SLOW_ANSWER: Duration = Duration::from_millis(100);
 
@@ -106,9 +111,16 @@ fn run() -> Result<(), String> {
 
     // Turned on and off from the tray, if there is one.
     let recording = Arc::new(AtomicBool::new(config.recording.enabled));
+    let sending = Arc::new(AtomicBool::new(true));
     let tray = config
         .tray
-        .then(|| TrayIcon::start(Arc::clone(&recording), Arc::clone(&stop)))
+        .then(|| {
+            TrayIcon::start(tray::Switches {
+                recording: Arc::clone(&recording),
+                sending: Arc::clone(&sending),
+                stop: Arc::clone(&stop),
+            })
+        })
         .flatten();
     let waiting = tray::Status {
         player: tray::Following::WaitingFor(config.player.clone()),
@@ -117,7 +129,7 @@ fn run() -> Result<(), String> {
 
     let socket = karpaoke_link::socket_path();
     let stage = Arc::new(Mutex::new(Stage::new(stage::usual_saved_path())));
-    server::start(&socket, Arc::clone(&stage), Arc::clone(&stop))?;
+    server::start(&socket, Arc::clone(&stage), sending, Arc::clone(&stop))?;
 
     let started = Instant::now();
     // Where the daemon's own clock starts on the clock it shares with its
@@ -214,7 +226,7 @@ fn follow(now: &Following) -> bool {
     let poll = Duration::from_secs_f32(config.poll_secs.max(0.01));
     // The analysed song being followed by its sound, by id; None beside the
     // id if it could not be.
-    let mut performing: Option<(String, Option<Performance>)> = None;
+    let mut performing: Option<Performing> = None;
     let mut gone = false;
     while !stop.load(Ordering::Relaxed) {
         let Ok(report) = player.report() else {
@@ -267,9 +279,7 @@ fn follow(now: &Following) -> bool {
             }
         }
         perform(&mut performing, &seen, player, cache, started);
-        let performance = performing
-            .as_ref()
-            .and_then(|(_, performance)| performance.as_ref());
+        let performance = performing.as_ref().and_then(|now| now.performance.as_ref());
         let on_stage = stage_it(stage, performance, &seen, clock_base);
         if let Some(tray) = tray {
             let doing = if recorder.is_some() {
@@ -349,42 +359,62 @@ fn seen_nothing() -> Seen {
     }
 }
 
-/// Follow the song in `seen` by its sound, if it has been analysed.
+/// The song being played, and its performance if there is one.
+struct Performing {
+    id: String,
+    performance: Option<Performance>,
+    /// When to try to start one, on the clock `seen` is timed on, while
+    /// there is none.
+    next_try: f64,
+}
+
+/// Follow the song in `seen` by its sound, once it has been analysed. Its
+/// analysis may finish while it plays, and the sound may stop coming and
+/// start again, so without a performance it is tried again every so often.
 fn perform(
-    performing: &mut Option<(String, Option<Performance>)>,
+    performing: &mut Option<Performing>,
     seen: &Seen,
     player: &Player,
     cache: &Path,
     started: Instant,
 ) {
-    let id = seen.track.as_ref().map(|track| &track.id);
-    if performing.as_ref().map(|(id, _)| id) != id {
-        *performing = seen.track.as_ref().map(|track| {
-            let directory = track_dir(cache, &track.id);
-            let performance = directory
-                .join(ANALYSIS_NAME)
-                .exists()
-                .then(|| Performance::start(track, &player.name, &directory))
-                .and_then(|started| {
-                    started
-                        .inspect_err(|message| {
-                            warn!(
-                                "{} - {}: cannot follow its sound. {message}",
-                                track.artist, track.title
-                            );
-                        })
-                        .ok()
-                });
-            (track.id.clone(), performance)
+    let Some(track) = &seen.track else {
+        *performing = None;
+        return;
+    };
+    if performing.as_ref().is_none_or(|now| now.id != track.id) {
+        *performing = Some(Performing {
+            id: track.id.clone(),
+            performance: None,
+            next_try: f64::NEG_INFINITY,
         });
     }
-    if let Some((_, slot)) = performing
-        && slot
-            .as_mut()
-            .is_some_and(|performance| !performance.follow(seen, started))
-    {
-        debug!("The sound stopped coming.");
-        *slot = None;
+    let Some(now) = performing else { return };
+    if let Some(performance) = &mut now.performance {
+        if !performance.follow(seen, started) {
+            debug!("The sound stopped coming.");
+            now.performance = None;
+            now.next_try = seen.at + RETRY_PERFORMANCE_SECS;
+        }
+        return;
+    }
+    if seen.at < now.next_try {
+        return;
+    }
+    now.next_try = seen.at + RETRY_PERFORMANCE_SECS;
+    let directory = track_dir(cache, &track.id);
+    if !directory.join(ANALYSIS_NAME).exists() {
+        return;
+    }
+    match Performance::start(track, &player.name, &directory) {
+        Ok(performance) => now.performance = Some(performance),
+        Err(message) => {
+            warn!(
+                "{} - {}: cannot follow its sound. {message}",
+                track.artist, track.title
+            );
+            now.next_try = seen.at + RETRY_FAILED_PERFORMANCE_SECS;
+        }
     }
 }
 
