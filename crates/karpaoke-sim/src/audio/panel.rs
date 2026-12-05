@@ -219,6 +219,9 @@ pub fn draw(mut contexts: EguiContexts, mut panel: ResMut<AudioPanel>, link: Res
                 );
             if panel.follow {
                 ui.weak(link_status(&link));
+                if let Some(warning) = other_code(&link) {
+                    ui.colored_label(ui.visuals().warn_fg_color, warning);
+                }
             }
             if let Some(song) = &panel.song {
                 ui.add_enabled_ui(!song.player.is_following(), |ui| {
@@ -318,6 +321,26 @@ fn link_status(link: &Link) -> String {
             format!("{} - {}, followed {by}.", song.artist, song.title)
         }
     }
+}
+
+/// A warning if the daemon was built from other shared code than the
+/// simulator, so that what it sends the fish may not match what the
+/// timeline shows.
+fn other_code(link: &Link) -> Option<String> {
+    let show = link
+        .show()
+        .filter(|show| link.is_connected() && show.from_other_code())?;
+    let theirs = if show.code.is_empty() {
+        "older code".to_owned()
+    } else {
+        format!("code {}", show.code)
+    };
+    Some(format!(
+        "The daemon was built from {theirs}, the simulator from code {}: the fish may not \
+         move as the timeline shows. Rebuild the one that is behind; an installed daemon \
+         with crates/karpaoke-daemon/systemd/install.sh.",
+        karpaoke_link::CODE
+    ))
 }
 
 /// Seconds as minutes and seconds, like `3:07`.

@@ -219,6 +219,10 @@ crates/karpaoke-daemon/systemd/install.sh --uninstall  # stop and remove it
 
 To have it start at login after all: `systemctl --user enable karpaoke-daemon`.
 
+Reinstall it after changing the code: the simulator and `karpaoke-daemon
+status` warn when the daemon was built from other shared code than they
+were, since the fish may then not move as the simulator shows.
+
 The installed daemon runs the worker from this checkout, so keep the checkout
 where it is or set `worker` under `[analysis]` in the settings. Only one daemon
 can run at a time: stop the service (`systemctl --user stop karpaoke-daemon`)

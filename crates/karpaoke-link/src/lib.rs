@@ -19,6 +19,12 @@ use serde::{Deserialize, Serialize};
 /// The most fish there can be.
 pub const MAX_FISH: usize = 6;
 
+/// A fingerprint of the code the daemon and its clients share: the crates
+/// that decide how the fish move and what is said over the socket. Two
+/// programs with the same fingerprint move the fish the same way. See
+/// `build.rs`.
+pub const CODE: &str = env!("KARPAOKE_CODE");
+
 /// One fish's targets, ordered like [`Joint::ALL`], from 0.0 (rest) to 1.0
 /// (full travel).
 pub type Pose = [f32; Joint::COUNT];
@@ -50,6 +56,18 @@ pub struct Show {
     /// clients' motors can do. None when no client has said.
     #[serde(default)]
     pub limits: Option<Limits>,
+    /// The daemon's [`CODE`]. Empty from a daemon too old to say.
+    #[serde(default)]
+    pub code: String,
+}
+
+impl Show {
+    /// Whether the daemon was built from different shared code than this
+    /// program, so that it may move the fish differently from what this
+    /// program shows.
+    pub fn from_other_code(&self) -> bool {
+        self.code != CODE
+    }
 }
 
 /// A song the daemon can perform.

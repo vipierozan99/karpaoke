@@ -83,7 +83,7 @@ connect to its Unix socket, `$XDG_RUNTIME_DIR/karpaoke/daemon.sock`, and the
 two sides write one JSON value per line (`crates/karpaoke-link`):
 
 ```
-daemon → client  {"show": {song, fish_count, cast, style, limits}}   on connecting, and on change
+daemon → client  {"show": {song, fish_count, cast, style, limits, code}}   on connecting, and on change
                  {"frames": {from, step, position, playing, by_sound,
                              poses: 20 steps × fish × [mouth, head, tail]}}   every 50 ms
 client → daemon  {"rig": {delay: [m, h, t], limits}}  {"style": …}  {"cast": […]}  {"fish_count": n}
@@ -96,7 +96,11 @@ client says what its motors are like (its rig): how early each joint must
 be told (its delay), and gets targets computed that much ahead, and what
 the joints can do (their limits), and the show moves within the strictest
 limits of all the clients. A client that cannot take a batch within 20 ms is
-dropped. The simulator is one client, a model of the servos; it also keeps
+dropped. The show carries `code`, a fingerprint of the shared crates
+(core, actuator, choreography, link) the daemon was built from; the
+simulator and `karpaoke-daemon status` warn when theirs differs, since the
+fish may then not move as the simulator shows. An installed daemon that is
+behind the checkout is the usual cause. The simulator is one client, a model of the servos; it also keeps
 a choreographer of its own, in step with the daemon's cast and style, only
 to draw the timeline. `karpaoke-daemon status` is another, which prints what
 it gets. A real fish will be the next output, inside the daemon rather than

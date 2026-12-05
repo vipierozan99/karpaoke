@@ -63,7 +63,11 @@ pub fn start(
     }
     let listener = UnixListener::bind(path)
         .map_err(|e| format!("Could not listen on {}: {e}", path.display()))?;
-    info!("Listening on {}.", path.display());
+    info!(
+        "Listening on {}, with shared code {}.",
+        path.display(),
+        karpaoke_link::CODE
+    );
 
     let clients: Arc<Mutex<Vec<Client>>> = Arc::default();
     let accepting = (Arc::clone(&clients), Arc::clone(&stage));

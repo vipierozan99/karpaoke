@@ -58,6 +58,17 @@ pub fn run() -> Result<(), String> {
 }
 
 fn print_show(show: &Show) {
+    if show.from_other_code() {
+        println!(
+            "The daemon was built from other shared code ({}) than this command ({}).",
+            if show.code.is_empty() {
+                "older"
+            } else {
+                &show.code
+            },
+            karpaoke_link::CODE
+        );
+    }
     match &show.song {
         Some(song) => println!(
             "Show: {} - {}, {} fish",

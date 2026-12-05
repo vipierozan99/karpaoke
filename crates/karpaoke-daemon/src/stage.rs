@@ -156,6 +156,7 @@ impl Stage {
                 .map_or_else(Vec::new, |(_, choreographer)| choreographer.cast().to_vec()),
             style: self.saved.style,
             limits: self.limits.clone(),
+            code: karpaoke_link::CODE.into(),
         }
     }
 

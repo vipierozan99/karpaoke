@@ -127,7 +127,26 @@ pub fn exchange(mut link: ResMut<Link>, mut audio: ResMut<AudioPanel>, mut rig: 
     for message in incoming {
         match message {
             Message::Frames(frames) => link.schedule.take(frames),
-            Message::Show(show) => link.daemon_show = Some(show),
+            Message::Show(show) => {
+                if show.from_other_code()
+                    && link
+                        .daemon_show
+                        .as_ref()
+                        .is_none_or(|old| old.code != show.code)
+                {
+                    warn!(
+                        "karpaoke-daemon was built from other shared code ({}) than the \
+                         simulator ({}).",
+                        if show.code.is_empty() {
+                            "older"
+                        } else {
+                            &show.code
+                        },
+                        karpaoke_link::CODE
+                    );
+                }
+                link.daemon_show = Some(show);
+            }
         }
     }
     if gone {
