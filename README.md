@@ -175,6 +175,21 @@ Settings live in `~/.config/karpaoke/daemon.toml`; see
 [`daemon.example.toml`](crates/karpaoke-daemon/daemon.example.toml). Run it with
 `RUST_LOG=debug` to see more of what it is doing.
 
+To keep it running in the background, install it as a systemd user service
+that starts at login. Run the same script again after changing the daemon to
+rebuild and restart it:
+
+```sh
+crates/karpaoke-daemon/systemd/install.sh              # build, install, start
+journalctl --user -u karpaoke-daemon -f                # its log
+crates/karpaoke-daemon/systemd/install.sh --uninstall  # stop and remove it
+```
+
+The installed daemon runs the worker from this checkout, so keep the checkout
+where it is or set `worker` under `[analysis]` in the settings. Only one daemon
+can run at a time: stop the service (`systemctl --user stop karpaoke-daemon`)
+before running one with `cargo run`.
+
 ### Tests and checks
 
 ```sh

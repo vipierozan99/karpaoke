@@ -1,0 +1,21 @@
+# The karpaoke daemon as a systemd user service, started at login. Installed
+# by install.sh next to this file, which fills in @REPO@.
+[Unit]
+Description=Karpaoke: follows the media player and runs the singing fish
+Documentation=file://@REPO@/README.md
+# It records the player's stream from PipeWire.
+After=pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+ExecStart=%h/.cargo/bin/karpaoke-daemon
+# User services only get /usr/local/bin and /usr/bin. The worker runs
+# through uv, which is usually in ~/.local/bin.
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin
+# On stop, systemd sends SIGTERM: the daemon then ends the recording in
+# progress and the worker, and removes its socket.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

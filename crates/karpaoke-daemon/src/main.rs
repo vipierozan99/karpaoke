@@ -434,19 +434,25 @@ fn clear_partials(cache: &Path) {
 }
 
 /// Send what the daemon says to the terminal, at `level` and above. Other
-/// crates only get to warn. `RUST_LOG`, if set, decides instead.
+/// crates only get to warn. `RUST_LOG`, if set, decides instead. Not on a
+/// terminal, as under systemd, there are no colours and no times: the
+/// journal adds its own.
 fn start_logging(level: &str) {
     let ours = env!("CARGO_CRATE_NAME");
     let chosen = EnvFilter::try_from_env("RUST_LOG")
         .or_else(|_| EnvFilter::try_new(format!("warn,{ours}={level}")));
     let known = chosen.is_ok();
-    tracing_subscriber::fmt()
+    let logger = tracing_subscriber::fmt()
         .with_env_filter(chosen.unwrap_or_else(|_| EnvFilter::new(format!("warn,{ours}=info"))))
-        .with_timer(ChronoLocal::new("%H:%M:%S%.3f".into()))
         .with_target(false)
-        .with_ansi(std::io::stderr().is_terminal())
-        .with_writer(std::io::stderr)
-        .init();
+        .with_writer(std::io::stderr);
+    if std::io::stderr().is_terminal() {
+        logger
+            .with_timer(ChronoLocal::new("%H:%M:%S%.3f".into()))
+            .init();
+    } else {
+        logger.without_time().with_ansi(false).init();
+    }
     if !known {
         warn!("\"{level}\" is not a log level; using info.");
     }
