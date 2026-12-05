@@ -2,6 +2,7 @@
 //! desktop players offer on the session bus.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use zbus::fdo::DBusProxy;
 use zbus::proxy::CacheProperties;
@@ -29,6 +30,10 @@ pub struct Report {
     pub playing: bool,
     /// Seconds into the song.
     pub position: f32,
+    /// When the position was asked for and when the answer came. The
+    /// position is from some moment in between.
+    pub asked: Instant,
+    pub answered: Instant,
 }
 
 impl Player {
@@ -63,11 +68,15 @@ impl Player {
             let status: String = self.proxy.get_property("PlaybackStatus").await?;
             let metadata: HashMap<String, OwnedVariant> =
                 self.proxy.get_property("Metadata").await?;
+            let asked = Instant::now();
             let position: i64 = self.proxy.get_property("Position").await?;
+            let answered = Instant::now();
             Ok(Report {
                 track: track(&metadata),
                 playing: status == "Playing",
                 position: position as f32 / MICROS,
+                asked,
+                answered,
             })
         })
     }

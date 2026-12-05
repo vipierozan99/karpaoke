@@ -4,7 +4,7 @@
 //!
 //! Usage: `karpaoke-daemon [--config FILE]`. Without `--config` the settings
 //! come from `~/.config/karpaoke/daemon.toml`, or are the defaults if there
-//! is no such file.
+//! is no such file. `RUST_LOG=debug` makes it say more.
 
 mod config;
 mod listen;
@@ -12,11 +12,15 @@ mod mpris;
 mod record;
 
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tracing::{debug, error, info, warn};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::time::ChronoLocal;
 use zbus::Connection;
 
 use config::Config;
@@ -29,12 +33,14 @@ const PLAYER_RETRY: Duration = Duration::from_secs(2);
 /// The name a recording has while it is still being made.
 const PARTIAL_NAME: &str = "recording.partial.wav";
 const RECORDING_NAME: &str = "recording.wav";
+/// An answer from the player that took longer than this is worth a remark.
+const SLOW_ANSWER: Duration = Duration::from_millis(100);
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("{message}");
+            error!("{message}");
             ExitCode::FAILURE
         }
     }
@@ -42,15 +48,19 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut arguments = std::env::args().skip(1);
-    let config_path = match (arguments.next().as_deref(), arguments.next()) {
-        (None, _) => None,
-        (Some("--config"), Some(path)) => Some(PathBuf::from(path)),
-        _ => return Err("Usage: karpaoke-daemon [--config FILE]".into()),
+    let config = match (arguments.next().as_deref(), arguments.next()) {
+        (None, _) => Config::load(None),
+        (Some("--config"), Some(path)) => Config::load(Some(Path::new(&path))),
+        _ => Err("Usage: karpaoke-daemon [--config FILE]".into()),
     };
-    let config = Config::load(config_path.as_deref())?;
+    // Before anything else, so that what is wrong with the settings can be
+    // said the same way as everything after it.
+    start_logging(config.as_ref().map_or("info", |config| &config.log_level));
+    let config = config?;
     let cache = cache_root().ok_or("Neither XDG_CACHE_HOME nor HOME is set.")?;
     let connection = zbus::block_on(Connection::session())
         .map_err(|e| format!("Could not reach the session bus: {e}"))?;
+    clear_partials(&cache);
 
     let started = Instant::now();
     let mut waiting_said = false;
@@ -59,15 +69,15 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Could not list the players on the session bus: {e}"))?;
         let Some(player) = found else {
             if !waiting_said {
-                eprintln!("Waiting for a player named like \"{}\".", config.player);
+                info!("Waiting for a player named like \"{}\".", config.player);
                 waiting_said = true;
             }
             thread::sleep(PLAYER_RETRY);
             continue;
         };
-        eprintln!("Following {}.", player.name);
+        info!("Following {}.", player.name);
         follow(&player, &config, &cache, started);
-        eprintln!("{} has gone.", player.name);
+        info!("{} has gone.", player.name);
         waiting_said = false;
     }
 }
@@ -81,8 +91,19 @@ fn follow(player: &Player, config: &Config, cache: &Path, started: Instant) {
         let Ok(report) = player.report() else {
             break;
         };
+        // The position was true at some moment between asking and being
+        // answered: take the middle, and say how far out that may be.
+        let took = report.answered - report.asked;
+        if took > SLOW_ANSWER {
+            debug!(
+                "The player took {} ms to answer, at {:.1} s.",
+                took.as_millis(),
+                report.position
+            );
+        }
         let seen = Seen {
-            at: started.elapsed().as_secs_f64(),
+            at: (report.asked - started).as_secs_f64() + took.as_secs_f64() / 2.0,
+            slack: took.as_secs_f32() / 2.0,
             track: report.track,
             playing: report.playing,
             position: report.position,
@@ -96,15 +117,16 @@ fn follow(player: &Player, config: &Config, cache: &Path, started: Instant) {
                     track,
                     whole,
                     spoilt_by,
+                    position,
                     strayed,
                 } => {
-                    eprintln!(
-                        "  the position strayed {:+.0} to {:+.0} ms from the clock",
+                    debug!(
+                        "The position strayed {:+.0} to {:+.0} ms from the clock.",
                         strayed.0 * 1000.0,
                         strayed.1 * 1000.0
                     );
                     if let Some(recorder) = recorder.take() {
-                        finish(recorder, &track, whole, spoilt_by);
+                        finish(recorder, &track, whole, spoilt_by, position);
                     }
                 }
             }
@@ -126,32 +148,36 @@ fn start(
     position: f32,
 ) -> Option<Recorder> {
     let directory = track_dir(cache, &track.id);
-    eprintln!("{} - {} ({})", track.artist, track.title, track.id);
+    let name = format!("{} - {}", track.artist, track.title);
+    debug!("{name} is {}.", track.id);
     if directory.join(RECORDING_NAME).exists() {
-        eprintln!("  heard before");
+        info!("{name}: heard before.");
         return None;
     }
     if !config.recording.enabled {
+        info!("{name}: new, and recording is turned off.");
         return None;
     }
     match Recorder::start(&player.name, &directory.join(PARTIAL_NAME)) {
         Ok(recorder) => {
-            eprintln!("  recording, from {position:.2} s in");
+            info!("{name}: new, recording from {position:.2} s in.");
             Some(recorder)
         }
         Err(message) => {
-            eprintln!("  not recording: {message}");
+            warn!("{name}: not recording. {message}");
             None
         }
     }
 }
 
 /// Stop a recording, and keep it if the song was heard whole.
-fn finish(recorder: Recorder, track: &Track, whole: bool, spoilt_by: Option<&str>) {
+fn finish(recorder: Recorder, track: &Track, whole: bool, spoilt_by: Option<&str>, position: f32) {
+    let name = format!("{} - {}", track.artist, track.title);
     if !whole {
-        eprintln!(
-            "  not kept: {}",
-            spoilt_by.unwrap_or("the listen was not whole")
+        warn!(
+            "{name}: recording not kept, {} at {position:.1} s of {:.1} s.",
+            spoilt_by.unwrap_or("the listen was not whole"),
+            track.length
         );
         discard(recorder);
         return;
@@ -169,8 +195,8 @@ fn finish(recorder: Recorder, track: &Track, whole: bool, spoilt_by: Option<&str
         .and_then(|()| fs::rename(&partial, &kept))
         .and_then(|()| fs::write(kept.with_file_name("track.json"), details.to_string()));
     match result {
-        Ok(()) => eprintln!("  kept {}", kept.display()),
-        Err(e) => eprintln!("  could not keep the recording: {e}"),
+        Ok(()) => info!("{name}: kept {}.", kept.display()),
+        Err(e) => error!("{name}: could not keep the recording: {e}"),
     }
 }
 
@@ -178,6 +204,43 @@ fn discard(recorder: Recorder) {
     let path = recorder.path.clone();
     let _ = recorder.stop();
     let _ = fs::remove_file(path);
+}
+
+/// Remove the recordings an earlier run left unfinished.
+fn clear_partials(cache: &Path) {
+    let Ok(tracks) = fs::read_dir(cache.join("tracks")) else {
+        return;
+    };
+    for partial in tracks
+        .flatten()
+        .map(|track| track.path().join(PARTIAL_NAME))
+    {
+        if partial.exists() {
+            match fs::remove_file(&partial) {
+                Ok(()) => info!("Removed the unfinished {}.", partial.display()),
+                Err(e) => warn!("Could not remove {}: {e}", partial.display()),
+            }
+        }
+    }
+}
+
+/// Send what the daemon says to the terminal, at `level` and above. Other
+/// crates only get to warn. `RUST_LOG`, if set, decides instead.
+fn start_logging(level: &str) {
+    let ours = env!("CARGO_CRATE_NAME");
+    let chosen = EnvFilter::try_from_env("RUST_LOG")
+        .or_else(|_| EnvFilter::try_new(format!("warn,{ours}={level}")));
+    let known = chosen.is_ok();
+    tracing_subscriber::fmt()
+        .with_env_filter(chosen.unwrap_or_else(|_| EnvFilter::new(format!("warn,{ours}=info"))))
+        .with_timer(ChronoLocal::new("%H:%M:%S%.3f".into()))
+        .with_target(false)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(std::io::stderr)
+        .init();
+    if !known {
+        warn!("\"{level}\" is not a log level; using info.");
+    }
 }
 
 /// Where everything about the song with this id is kept.

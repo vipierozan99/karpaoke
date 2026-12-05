@@ -8,6 +8,10 @@ player = "spotify"
 # How often the player is asked what it is playing, in seconds.
 poll_secs = 0.1
 
+# How much the daemon says: error, warn, info, debug or trace. The RUST_LOG
+# environment variable overrides this.
+log_level = "info"
+
 [recording]
 # Record each song the first time it is heard, so it can be analysed.
 enabled = true
@@ -15,5 +19,9 @@ enabled = true
 # the song and reached within this many seconds of its end.
 edge_secs = 3.0
 # The position the player reports can stray this far from the clock, in
-# seconds, before it counts as a seek.
+# seconds, before it counts as a seek or as the sound having stopped.
 seek_secs = 1.5
+# How long the position has to stay behind the clock, in seconds, before the
+# sound is taken to have stopped for a while. A busy machine makes the player
+# report late without losing any sound.
+stall_secs = 3.0

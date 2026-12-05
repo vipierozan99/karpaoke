@@ -153,7 +153,8 @@ the player's own stream with `pw-record` to
 `~/.cache/karpaoke/tracks/<track id>/recording.wav`. Nothing uses the
 recording yet; analysing it and performing the song on later listens are the
 next steps. Settings live in `~/.config/karpaoke/daemon.toml`; see
-[`daemon.example.toml`](crates/karpaoke-daemon/daemon.example.toml).
+[`daemon.example.toml`](crates/karpaoke-daemon/daemon.example.toml). Run it with
+`RUST_LOG=debug` to see more of what it is doing.
 
 ### Tests and checks
 

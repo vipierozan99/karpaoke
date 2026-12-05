@@ -16,6 +16,9 @@ pub struct Config {
     pub player: String,
     /// How often the player is asked what it is playing, in seconds.
     pub poll_secs: f32,
+    /// How much the daemon says: `error`, `warn`, `info`, `debug` or
+    /// `trace`. The `RUST_LOG` environment variable overrides it.
+    pub log_level: String,
     pub recording: Recording,
 }
 
@@ -28,8 +31,12 @@ pub struct Recording {
     /// start of the song and reached within this many seconds of its end.
     pub edge_secs: f32,
     /// How far the position the player reports can stray from the clock, in
-    /// seconds, before it counts as a seek.
+    /// seconds, before it counts as a seek or as the sound having stopped.
     pub seek_secs: f32,
+    /// How long the position has to stay behind the clock, in seconds,
+    /// before the sound is taken to have stopped for a while. A busy
+    /// machine makes the player report late without losing any sound.
+    pub stall_secs: f32,
 }
 
 impl Default for Config {
@@ -37,6 +44,7 @@ impl Default for Config {
         Self {
             player: "spotify".into(),
             poll_secs: 0.1,
+            log_level: "info".into(),
             recording: Recording::default(),
         }
     }
@@ -48,6 +56,7 @@ impl Default for Recording {
             enabled: true,
             edge_secs: 3.0,
             seek_secs: 1.5,
+            stall_secs: 3.0,
         }
     }
 }
