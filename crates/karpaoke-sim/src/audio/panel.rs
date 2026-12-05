@@ -1,7 +1,8 @@
 //! The audio panel: a button to open a file, which becomes a small player
 //! once a file is loaded.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -35,6 +36,9 @@ pub struct Song {
     /// Why the analysis could not be used, if it exists but is unusable.
     analysis_error: Option<String>,
     path: PathBuf,
+    /// The song directory from karpaoke-daemon it was opened from, when it
+    /// follows the media player rather than playing here.
+    pub followed: Option<PathBuf>,
 }
 
 impl Song {
@@ -50,6 +54,29 @@ impl Song {
             choreographer,
             analysis_error,
             path,
+            followed: None,
+        })
+    }
+
+    /// Open a song the daemon has recorded and analysed, to follow it as it
+    /// plays in the media player.
+    fn open_followed(directory: PathBuf) -> Result<Self, String> {
+        let path = directory.join("recording.wav");
+        let player = Player::following(decode(&path)?);
+        let analysis = directory.join("analysis.json");
+        let (choreographer, analysis_error) = match fs::read_to_string(&analysis)
+            .map_err(|e| e.to_string())
+            .and_then(|json| Analysis::from_json(&json))
+        {
+            Ok(analysis) => (Some(Choreographer::new(analysis, 1)), None),
+            Err(error) => (None, Some(format!("{}: {error}", analysis.display()))),
+        };
+        Ok(Self {
+            player,
+            choreographer,
+            analysis_error,
+            path,
+            followed: Some(directory),
         })
     }
 }
@@ -65,12 +92,56 @@ pub struct AudioPanel {
     /// Where the playbar is being dragged to, in seconds. The player only
     /// seeks when the drag ends, so audio keeps playing during the drag.
     scrub: Option<f32>,
+    /// Follow the media player through karpaoke-daemon.
+    pub follow: bool,
+    /// The song directory being opened to follow, if one is.
+    following_to: Option<PathBuf>,
 }
 
 impl AudioPanel {
     /// Open `path`, or ask the user for a file if `None`, without blocking.
     /// The current track keeps playing until the new one is ready.
     pub fn open(&mut self, path: Option<PathBuf>) {
+        self.following_to = None;
+        self.load(move |tx| {
+            let picked = path.or_else(|| {
+                rfd::FileDialog::new()
+                    .set_title("Open audio file")
+                    .add_filter("Audio", EXTENSIONS)
+                    .add_filter("All files", &["*"])
+                    .pick_file()
+            });
+            let Some(path) = picked else {
+                let _ = tx.send(Loading::Cancelled);
+                return;
+            };
+            let name = path
+                .file_name()
+                .map_or_default(|name| name.to_string_lossy().into_owned());
+            let _ = tx.send(Loading::Picked(name));
+            let _ = tx.send(Loading::Done(Song::open(path).map(Box::new)));
+        });
+    }
+
+    /// Open the daemon's song in `directory` to follow it, without blocking.
+    pub fn open_followed(&mut self, directory: PathBuf) {
+        self.following_to = Some(directory.clone());
+        self.load(move |tx| {
+            let _ = tx.send(Loading::Picked("the song playing".into()));
+            let song = Song::open_followed(directory).map(Box::new);
+            let _ = tx.send(Loading::Done(song));
+        });
+    }
+
+    /// The song directory being followed or being opened to follow.
+    pub fn followed(&self) -> Option<&Path> {
+        self.following_to
+            .as_deref()
+            .or_else(|| self.song.as_ref().and_then(|song| song.followed.as_deref()))
+    }
+
+    /// Run `job` on a thread of its own, taking in what it reports.
+    fn load(&mut self, job: impl FnOnce(&mpsc::Sender<Loading>) + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         self.loading = Some(Mutex::new(rx));
         self.loading_name = None;
@@ -79,24 +150,7 @@ impl AudioPanel {
         // Sends fail only if the panel has moved on to another file.
         let spawned = thread::Builder::new()
             .name("audio-open".into())
-            .spawn(move || {
-                let picked = path.or_else(|| {
-                    rfd::FileDialog::new()
-                        .set_title("Open audio file")
-                        .add_filter("Audio", EXTENSIONS)
-                        .add_filter("All files", &["*"])
-                        .pick_file()
-                });
-                let Some(path) = picked else {
-                    let _ = tx.send(Loading::Cancelled);
-                    return;
-                };
-                let name = path
-                    .file_name()
-                    .map_or_default(|name| name.to_string_lossy().into_owned());
-                let _ = tx.send(Loading::Picked(name));
-                let _ = tx.send(Loading::Done(Song::open(path).map(Box::new)));
-            });
+            .spawn(move || job(&tx));
         if let Err(error) = spawned {
             self.loading = None;
             self.error = Some(format!("Could not start loading: {error}"));
@@ -115,10 +169,13 @@ impl AudioPanel {
                     self.song = Some(*song);
                     self.scrub = None;
                     self.loading = None;
+                    self.following_to = None;
                 }
                 Ok(Loading::Done(Err(error))) => {
                     self.error = Some(error);
                     self.loading = None;
+                    // Not cleared: a song that cannot be opened is not
+                    // tried again and again.
                 }
                 Ok(Loading::Cancelled) => self.loading = None,
                 Err(TryRecvError::Empty) => return,
@@ -133,8 +190,10 @@ impl AudioPanel {
 
 /// Open the file named on the command line, if there is one.
 pub fn open_from_args(mut panel: ResMut<AudioPanel>) {
-    if let Some(path) = std::env::args_os().nth(1) {
-        panel.open(Some(path.into()));
+    match std::env::args_os().nth(1) {
+        Some(flag) if flag == "--follow" => panel.follow = true,
+        Some(path) => panel.open(Some(path.into())),
+        None => {}
     }
 }
 
@@ -146,8 +205,15 @@ pub fn draw(mut contexts: EguiContexts, mut panel: ResMut<AudioPanel>) -> Result
         .anchor(egui::Align2::RIGHT_TOP, [-24.0, 24.0])
         .resizable(false)
         .show(contexts.ctx_mut()?, |ui| {
+            ui.checkbox(&mut panel.follow, "Follow the media player")
+                .on_hover_text(
+                    "Follow the song playing in the media player, through karpaoke-daemon, \
+                     once the daemon has recorded and analysed it.",
+                );
             if let Some(song) = &panel.song {
-                draw_player(ui, &song.player, &mut panel.scrub);
+                ui.add_enabled_ui(!song.player.is_following(), |ui| {
+                    draw_player(ui, &song.player, &mut panel.scrub);
+                });
                 draw_analysis(ui, song);
             }
 

@@ -71,8 +71,14 @@ Built so far: the daemon follows the player, judges whether a listen was whole
 (no pause, seek or skip) and keeps the recording if so, then has the worker
 analyse it in the background at the lowest CPU priority. A busy machine makes
 the player report late; the daemon allows for slow answers and only counts
-lag as lost sound once it lasts. Its settings are a TOML file,
-`~/.config/karpaoke/daemon.toml`.
+lag as lost sound once it lasts. On later listens it taps the player's
+stream and finds the position by matching the last four seconds against the
+recording: spectral flux in 24 bands, every 10 ms, searched within 3 s of
+where the player says it is. The samples are timed by counting them from
+the earliest arrivals, so a busy machine handing them over late does not
+move the clock. It writes the song and its position to
+`$XDG_RUNTIME_DIR/karpaoke/playing.json`, which the simulator follows with
+`--follow`. Its settings are a TOML file, `~/.config/karpaoke/daemon.toml`.
 
 An idea, not built: a flat latency per output device in the settings. The
 match is made against the stream as the player sends it, so it cannot see the
@@ -360,10 +366,11 @@ the daemon.
    to six fish, and dance figures shared between the dancers. Still to do:
    judge the separation and the casting by ear on more songs, especially one
    with a real choir, and several lead singers taking turns.
-8. **Second listen (started):** the daemon follows the player and records a
-   song the first time it is heard whole, and the worker analyses it, cached
-   by song ID. Still to do: match the audio to find the exact position, and
-   have the simulator take its joint targets from the daemon.
+8. **Second listen (working):** the daemon records a song the first time it
+   is heard whole, the worker analyses it, and on later listens the daemon
+   finds the exact position from the sound and the simulator follows it.
+   Still to do: drive real servos from the daemon rather than the
+   simulator, and a latency per output device.
 9. **Pushed song ID:** a control socket for clients that already know what
    is playing.
 10. **Live analysis:** a virtual sink with a delay buffer and a lighter

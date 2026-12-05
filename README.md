@@ -152,8 +152,19 @@ time a song plays from start to end without a pause, seek or skip, it records
 the player's own stream with `pw-record` to
 `~/.cache/karpaoke/tracks/<track id>/recording.wav`, then has the worker
 analyse it in the background, at the lowest CPU priority, into
-`analysis.json` next to it. Performing the song on later listens is the next
-step. Settings live in `~/.config/karpaoke/daemon.toml`; see
+`analysis.json` next to it.
+
+On later listens it follows the song by its sound: it matches the last few
+seconds of the player's stream against the recording to find the position to
+about a hundredth of a second. Start the simulator with `--follow`, or tick
+**Follow the media player** in its audio panel, and the fish perform the song
+playing in the media player:
+
+```sh
+cargo run -p karpaoke-sim -- --follow
+```
+
+Settings live in `~/.config/karpaoke/daemon.toml`; see
 [`daemon.example.toml`](crates/karpaoke-daemon/daemon.example.toml). Run it with
 `RUST_LOG=debug` to see more of what it is doing.
 

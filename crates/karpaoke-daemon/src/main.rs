@@ -7,10 +7,14 @@
 //! is no such file. `RUST_LOG=debug` makes it say more.
 
 mod analyse;
+mod announce;
 mod config;
 mod listen;
+mod locate;
 mod mpris;
+mod perform;
 mod record;
+mod sound;
 
 use std::fs;
 use std::io::IsTerminal;
@@ -27,9 +31,11 @@ use tracing_subscriber::fmt::time::ChronoLocal;
 use zbus::Connection;
 
 use analyse::Analyser;
+use announce::Announcer;
 use config::Config;
 use listen::{Event, Listener, Seen, Track};
 use mpris::Player;
+use perform::Performance;
 use record::Recorder;
 
 /// How long to wait before looking again for a player that is not running.
@@ -118,6 +124,7 @@ fn run() -> Result<(), String> {
     if let Some(analyser) = analyser {
         analyser.stop();
     }
+    Announcer::new().withdraw();
     info!("Stopped.");
     Ok(())
 }
@@ -157,6 +164,10 @@ fn follow(now: &Following) -> bool {
     // The recording in progress, and how far into the song it started.
     let mut recorder: Option<(Recorder, f32)> = None;
     let poll = Duration::from_secs_f32(config.poll_secs.max(0.01));
+    // The analysed song being followed by its sound, by id; None beside the
+    // id if it could not be.
+    let mut performing: Option<(String, Option<Performance>)> = None;
+    let mut announcer = Announcer::new();
     let mut gone = false;
     while !stop.load(Ordering::Relaxed) {
         let Ok(report) = player.report() else {
@@ -207,14 +218,64 @@ fn follow(now: &Following) -> bool {
                 }
             }
         }
+        perform(&mut performing, &seen, player, cache, started);
+        let performance = performing
+            .as_ref()
+            .and_then(|(_, performance)| performance.as_ref());
+        announcer.announce(
+            seen.at,
+            performance.map(|performance| performance.directory.as_path()),
+            seen.playing,
+            performance.map(|performance| performance.place(&seen)),
+        );
         nap(poll, stop);
     }
+    announcer.withdraw();
     // A song was still playing: its listen is not whole.
     if let Some((recorder, _)) = recorder {
         info!("Dropped the recording in progress.");
         discard(recorder);
     }
     gone
+}
+
+/// Follow the song in `seen` by its sound, if it has been analysed.
+fn perform(
+    performing: &mut Option<(String, Option<Performance>)>,
+    seen: &Seen,
+    player: &Player,
+    cache: &Path,
+    started: Instant,
+) {
+    let id = seen.track.as_ref().map(|track| &track.id);
+    if performing.as_ref().map(|(id, _)| id) != id {
+        *performing = seen.track.as_ref().map(|track| {
+            let directory = track_dir(cache, &track.id);
+            let performance = directory
+                .join(ANALYSIS_NAME)
+                .exists()
+                .then(|| Performance::start(track, &player.name, &directory))
+                .and_then(|started| {
+                    started
+                        .inspect_err(|message| {
+                            warn!(
+                                "{} - {}: cannot follow its sound. {message}",
+                                track.artist, track.title
+                            );
+                        })
+                        .ok()
+                });
+            (track.id.clone(), performance)
+        });
+    }
+    if let Some((_, slot)) = performing
+        && slot
+            .as_mut()
+            .is_some_and(|performance| !performance.follow(seen, started))
+    {
+        debug!("The sound stopped coming.");
+        *slot = None;
+    }
 }
 
 /// Start recording `track`, unless there is a recording of it already.

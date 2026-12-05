@@ -44,6 +44,7 @@ fn main() {
             Update,
             (
                 (rig::step_actuators, fish::sync_fish, fish::pose_joints).chain(),
+                audio::follow::follow,
                 camera::orbit,
                 camera::fit_scene,
                 icon::set,

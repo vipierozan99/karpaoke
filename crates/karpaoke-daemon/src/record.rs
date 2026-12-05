@@ -5,9 +5,12 @@
 //! in the way of the audio.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Instant;
 
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
@@ -72,6 +75,92 @@ impl Recorder {
     }
 }
 
+/// A player's sound as it plays, a piece at a time, each with when it came.
+pub struct Tap {
+    child: Child,
+    pieces: Receiver<(Instant, Vec<i16>)>,
+}
+
+impl Tap {
+    /// Start listening to the playback stream of the program whose name
+    /// contains `player`. The pieces are interleaved stereo at
+    /// [`crate::sound::RATE`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Recorder::start`].
+    pub fn start(player: &str) -> Result<Self, String> {
+        let stream = playback_stream(player)?
+            .ok_or_else(|| format!("{player} has no playback stream in PipeWire"))?;
+        let mut child = Command::new("pw-record")
+            .args(["--target", &stream.to_string()])
+            .args(["--rate", RATE, "--channels", CHANNELS, "--format", "s16"])
+            // Small pieces, so each one's arrival says closely when it
+            // was played.
+            .args(["--latency", "20ms", "--raw", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not run pw-record: {e}"))?;
+        let mut stdout = child.stdout.take().expect("asked for above");
+        let (send, pieces) = mpsc::channel();
+        thread::Builder::new()
+            .name("tap".into())
+            .spawn(move || {
+                let mut bytes = vec![0_u8; 4096];
+                let mut odd: Option<u8> = None;
+                loop {
+                    let read = match stdout.read(&mut bytes) {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => read,
+                    };
+                    let at = Instant::now();
+                    let mut piece = Vec::with_capacity(read / 2 + 1);
+                    let mut bytes = bytes[..read].iter().copied();
+                    if let Some(low) = odd.take()
+                        && let Some(high) = bytes.next()
+                    {
+                        piece.push(i16::from_le_bytes([low, high]));
+                    }
+                    while let Some(low) = bytes.next() {
+                        match bytes.next() {
+                            Some(high) => piece.push(i16::from_le_bytes([low, high])),
+                            None => odd = Some(low),
+                        }
+                    }
+                    if send.send((at, piece)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| format!("Could not start a thread: {e}"))?;
+        Ok(Self { child, pieces })
+    }
+
+    /// The pieces that came since last asked, or None once the sound has
+    /// stopped coming for good.
+    pub fn take(&self) -> Option<Vec<(Instant, Vec<i16>)>> {
+        let mut taken = Vec::new();
+        loop {
+            match self.pieces.try_recv() {
+                Ok(piece) => taken.push(piece),
+                Err(mpsc::TryRecvError::Empty) => return Some(taken),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return (!taken.is_empty()).then_some(taken);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Tap {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The serial number of the playback stream that belongs to the program
 /// whose name contains `player`, if it has one.
 fn playback_stream(player: &str) -> Result<Option<u64>, String> {
@@ -86,8 +175,12 @@ fn playback_stream(player: &str) -> Result<Option<u64>, String> {
 fn find_stream(objects: &Value, player: &str) -> Option<u64> {
     let player = player.to_lowercase();
     objects.as_array()?.iter().find_map(|object| {
+        // The program's client carries the same properties as its stream,
+        // but only the stream, a node, has sound to record. Given a client,
+        // pw-record quietly records the default input instead.
+        let is_node = object["type"] == "PipeWire:Interface:Node";
         let properties = &object["info"]["props"];
-        let is_playback = properties["media.class"] == PLAYBACK_STREAM;
+        let is_playback = is_node && properties["media.class"] == PLAYBACK_STREAM;
         let named = NAME_PROPERTIES.iter().any(|key| {
             properties[key]
                 .as_str()
@@ -115,10 +208,12 @@ mod tests {
             {"id": 71, "type": "PipeWire:Interface:Node", "info": {"props": {
                 "media.class": "Stream/Input/Audio", "application.name": "spotify",
                 "object.serial": 802}}},
-            {"id": 72, "type": "PipeWire:Interface:Node", "info": {"props": {
+            {"id": 9, "type": "PipeWire:Interface:Client", "info": {"props": {
                 "media.class": "Stream/Output/Audio", "application.name": "spotify",
-                "application.process.binary": "spotify", "object.serial": 803}}},
-            {"id": 9, "type": "PipeWire:Interface:Client", "info": {"props": {}}}
+                "object.serial": 700}}},
+            {"id": 72, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "spotify",
+                "object.serial": 803}}}
         ]"#,
         )
         .unwrap();

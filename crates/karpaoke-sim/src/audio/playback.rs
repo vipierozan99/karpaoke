@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use bevy::log::warn;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -38,11 +38,23 @@ struct Anchor {
 /// One track, open on the default output device. Starts paused.
 ///
 /// Dropping the player closes the device.
+///
+/// Or, made with [`Player::following`], a track that plays somewhere else:
+/// it makes no sound, and keeps time with what it is told.
 pub struct Player {
     track: Arc<Track>,
     shared: Arc<Shared>,
-    /// The output thread stops when this is dropped.
-    _stop: mpsc::Sender<()>,
+    /// The output thread stops when this is dropped. None when following.
+    _stop: Option<mpsc::Sender<()>>,
+    /// Where the track playing elsewhere was last said to be.
+    followed: Option<Mutex<Followed>>,
+}
+
+/// Where a track playing elsewhere was at one moment.
+#[derive(Clone, Copy)]
+struct Followed {
+    position: f32,
+    at: SystemTime,
 }
 
 impl Player {
@@ -85,8 +97,60 @@ impl Player {
         Ok(Self {
             track,
             shared,
-            _stop: stop_tx,
+            _stop: Some(stop_tx),
+            followed: None,
         })
+    }
+
+    /// A player for `track` playing somewhere else, which it follows.
+    pub fn following(track: Track) -> Self {
+        Self {
+            track: Arc::new(track),
+            shared: Arc::new(Shared {
+                playing: AtomicBool::new(false),
+                position: AtomicU64::new(0),
+                seek: AtomicU64::new(NO_SEEK),
+                anchor: Mutex::new(None),
+            }),
+            _stop: None,
+            followed: Some(Mutex::new(Followed {
+                position: 0.0,
+                at: SystemTime::now(),
+            })),
+        }
+    }
+
+    pub fn is_following(&self) -> bool {
+        self.followed.is_some()
+    }
+
+    /// Say where the track playing elsewhere was `at`, and whether it is
+    /// playing. Only for a player made with [`Player::following`].
+    pub fn follow(&self, position: f32, at: SystemTime, playing: bool) {
+        if let Some(followed) = &self.followed {
+            *followed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Followed { position, at };
+            self.shared.playing.store(playing, Ordering::Relaxed);
+        }
+    }
+
+    /// Where the track playing elsewhere is now, if this player follows one.
+    fn followed_secs(&self) -> Option<f32> {
+        let followed = *self
+            .followed
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let since = if self.is_playing() {
+            match SystemTime::now().duration_since(followed.at) {
+                Ok(since) => since.as_secs_f32(),
+                Err(ahead) => -ahead.duration().as_secs_f32(),
+            }
+        } else {
+            0.0
+        };
+        Some((followed.position + since).clamp(0.0, self.track.duration_secs()))
     }
 
     pub fn track(&self) -> &Track {
@@ -109,6 +173,9 @@ impl Player {
     /// heard is behind this by the device's output latency; see
     /// [`Player::heard_secs`].
     pub fn position_secs(&self) -> f32 {
+        if let Some(secs) = self.followed_secs() {
+            return secs;
+        }
         self.position_frames() as f32 / self.track.sample_rate as f32
     }
 
@@ -118,6 +185,9 @@ impl Player {
     /// It advances smoothly between audio callbacks and allows for the
     /// device's output latency, as far as the device reports it.
     pub fn heard_secs(&self) -> f32 {
+        if let Some(secs) = self.followed_secs() {
+            return secs;
+        }
         let seeking = self.shared.seek.load(Ordering::Relaxed) != NO_SEEK;
         let anchor = *self
             .shared

@@ -8,6 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+hound.workspace = true
+rustfft.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
