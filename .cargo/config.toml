@@ -1,0 +1,4 @@
+# mold links the simulator far faster than GNU ld. Install it with
+# `sudo dnf install mold`.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
