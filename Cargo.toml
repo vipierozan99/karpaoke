@@ -31,11 +31,16 @@ egui_plot = "0.37"
 # The window icon: decoded from PNG and handed to winit, which Bevy drives.
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.18"
+# Sends the recorder the signal that makes it finish its file.
+rustix = { version = "1", features = ["process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 symphonia = { version = "0.6", features = ["aac", "isomp4", "mp3"] }
+toml = "1"
 winit = { version = "0.30", default-features = false }
+# Talks to the media player over D-Bus, without the C library.
+zbus = "6"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

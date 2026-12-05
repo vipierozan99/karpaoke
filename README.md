@@ -68,6 +68,7 @@ audio file ──► worker (Python, offline) ──► analysis.json (cached pe
 | `crates/karpaoke-actuator`      | Deterministic, fixed-step servo model.                            |
 | `crates/karpaoke-choreography`  | Loads an analysis, casts fish, reads the rhythm, computes joints. |
 | `crates/karpaoke-sim`           | The Bevy app: 3D fish ring, audio player, tuning panel, timeline. |
+| `crates/karpaoke-daemon`        | Follows your media player and records songs on their first listen.|
 | `worker/`                       | Python offline analyser (Demucs, Beat This), run with `uv`.       |
 | `check.sh`                      | Formatting, lints, type checks and tests for both languages.      |
 | `PLAN.md`                       | Design notes, architecture and milestones.                        |
@@ -81,6 +82,7 @@ audio file ──► worker (Python, offline) ──► analysis.json (cached pe
   rebuilds fast (`sudo dnf install mold` or `sudo apt install mold`).
 - **[uv]** for the Python worker. Python 3.12 is installed for you.
 - **ffmpeg** on your `PATH`, for decoding audio in the worker.
+- **PipeWire** with its `pw-record` and `pw-dump` tools, for the daemon.
 - Linux with X11 or Wayland. The worker's lock file only covers Linux, and it
   uses CPU-only PyTorch.
 
@@ -139,6 +141,20 @@ entry once. It also adds Karpaoke to the app grid and search, launched with
 crates/karpaoke-sim/desktop/install.sh
 ```
 
+### 3. Follow your media player (early)
+
+```sh
+cargo run -p karpaoke-daemon
+```
+
+The daemon watches a media player (Spotify by default) over MPRIS. The first
+time a song plays from start to end without a pause, seek or skip, it records
+the player's own stream with `pw-record` to
+`~/.cache/karpaoke/tracks/<track id>/recording.wav`. Nothing uses the
+recording yet; analysing it and performing the song on later listens are the
+next steps. Settings live in `~/.config/karpaoke/daemon.toml`; see
+[`daemon.example.toml`](crates/karpaoke-daemon/daemon.example.toml).
+
 ### Tests and checks
 
 ```sh
@@ -165,11 +181,11 @@ Next:
 
 - **Structure:** size movement by song section (small verses, big choruses).
 - **Several lead singers:** tell them apart, so the fish can take turns.
-- **Passthrough daemon:** a virtual PipeWire sink and a delay buffer, so the
-  fish can watch the audio a moment before you hear it.
-- **Live analysis:** a lighter model for songs heard for the first time.
-- **Streamed songs:** identify the track via MPRIS or a pushed song ID, and play
-  its cached choreography.
+- **Second listen:** the fish perform a streamed song from the second time
+  it plays. The daemon already follows the player and records a first listen;
+  analysing the recording and syncing the fish to the player come next.
+- **Live analysis:** a lighter model, behind a short audio delay, for songs
+  heard for the first time.
 - **Lyrics:** mouth shapes from aligned phonemes.
 - **Hardware:** serial output to servos in a real fish.
 

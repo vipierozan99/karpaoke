@@ -1,0 +1,19 @@
+# Settings for karpaoke-daemon. Copy to ~/.config/karpaoke/daemon.toml and
+# change what you need; anything left out keeps the value shown here.
+
+# The media player to follow: any part of its name, in any case. Leave empty
+# to follow whichever player is found first.
+player = "spotify"
+
+# How often the player is asked what it is playing, in seconds.
+poll_secs = 0.1
+
+[recording]
+# Record each song the first time it is heard, so it can be analysed.
+enabled = true
+# A listen is whole when it started within this many seconds of the start of
+# the song and reached within this many seconds of its end.
+edge_secs = 3.0
+# The position the player reports can stray this far from the clock, in
+# seconds, before it counts as a seek.
+seek_secs = 1.5

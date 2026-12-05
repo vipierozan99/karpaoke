@@ -1,0 +1,2 @@
+# Names that are spelt this way and are not code.
+doc-valid-idents = ["PipeWire", ".."]

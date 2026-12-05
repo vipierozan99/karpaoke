@@ -52,9 +52,34 @@ music app ──► virtual sink "fish" ──► daemon ──(delayed audio)�
 4. After a fixed delay it plays the audio to the real output, and emits joint
    targets timed against that delayed output.
 
+### Second listen
+
+A streamed song is performed from the second time it is heard. The daemon
+follows the player over MPRIS, and the first time a song plays from start to
+end it records the player's own stream. The worker analyses the recording and
+the choreography is cached under the player's ID for the song. From then on
+the daemon only needs to know which song is playing and where in it.
+
+This needs no delay and puts nothing in the audio path: the daemon listens in
+on the player's stream and never sits between it and the speakers. MPRIS says
+which song and roughly where; the position is then made exact by matching the
+last second or two of what is playing against a compact reference kept with
+the analysis. That match also absorbs any offset between the recording and
+the player's idea of position.
+
+Built so far: the daemon follows the player, judges whether a listen was whole
+(no pause, seek or skip) and keeps the recording if so. Its settings are a
+TOML file, `~/.config/karpaoke/daemon.toml`.
+
+An idea, not built: a flat latency per output device in the settings. The
+match is made against the stream as the player sends it, so it cannot see the
+lag a Bluetooth speaker adds afterwards. PipeWire reports a latency for some
+devices; where it does not, a number set by hand per device would cover it.
+
 ### The delay
 
-The delay is the main tuning knob.
+The delay only matters for a song being heard for the first time, where the
+analysis has to run live. There it is the main tuning knob.
 
 - A few hundred milliseconds cancels motor lag and lets the mouth anticipate
   syllables.
@@ -332,13 +357,14 @@ the daemon.
    to six fish, and dance figures shared between the dancers. Still to do:
    judge the separation and the casting by ear on more songs, especially one
    with a real choir, and several lead singers taking turns.
-8. **Passthrough:** the daemon. Virtual sink, delay buffer, forward to speakers,
-   no dropouts. The simulator takes its joint targets from the daemon.
-9. **Live analysis:** a lighter model for songs heard for the first time,
-   scored against the offline analysis.
-10. **Streamed songs:** record the first listen for the worker; daemon plays
-   cached choreography by song ID and position, from MPRIS or a pushed song ID
-   over the control socket.
+8. **Second listen (started):** the daemon follows the player and records a
+   song the first time it is heard whole. Still to do: run the worker on the
+   recording and cache it by song ID, match the audio to find the exact
+   position, and have the simulator take its joint targets from the daemon.
+9. **Pushed song ID:** a control socket for clients that already know what
+   is playing.
+10. **Live analysis:** a virtual sink with a delay buffer and a lighter
+    model, for a song's first listen, scored against the offline analysis.
 11. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
 12. **Eva integration:** routing change, direct speech feed, ducking
     normalisation.
