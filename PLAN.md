@@ -443,9 +443,8 @@ The hardware will most likely be servos, so the model is two numbers per joint:
 Inertia, torque limits and overshoot are left out until there is a real servo
 to measure. The model sits behind a small interface (target in, position out)
 so a fuller one can replace it then. With the rig (see Hardware), the model
-takes its numbers from the connected fish, and a DC motor against a spring,
-with a sensor and a control loop, is a second model behind the same
-interface.
+is the rig's three numbers per joint, delay, top speed and acceleration,
+whatever drives the real joint.
 
 The model runs at a fixed step, independent of frame rate.
 
@@ -551,11 +550,26 @@ daemon.
    already know what is playing.
 10. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
 11. **Eva integration:** a direct speech feed, so the fish can lip-sync Eva.
-12. **Hardware:** the rig in the protocol and the choreographer, a device
-    output in the daemon, firmware on a Pico, and a real fish. Before
-    buying: what the choreography asks of each joint is measured (see
-    Hardware); still to do are a DC motor with a sensor, and its heat, as a
-    model in the simulator, and the control loop on a bench motor.
+12. **Hardware:** what the choreography asks of each joint is measured (see
+    Hardware). The software comes first, and none of it depends on the
+    motors chosen:
+    1. The rig in the protocol: a client's delay and limits replace its
+       lead, and the show carries the strictest limits.
+    2. The simulator sends its rig and models top speed, acceleration and
+       delay.
+    3. Fitted paths: the daemon fits each joint's path to the limits, so
+       moves start early and land on time.
+    4. The choreographer reads the limits: move lengths, joints that cannot
+       move at once, and how long a joint may be held out.
+    5. The device output in the daemon and the `karpaoke-wire` crate,
+       tested against a pretend device on a virtual serial port.
+    6. The firmware's core (buffer, interpolation, safety limiter,
+       watchdog) as a `no_std` library tested on the host.
+
+    Then a bench motor for the control loop and real numbers, then the
+    fish. A detailed DC motor model in the simulator was dropped: the
+    control loop, the spring and the heat are the firmware's business, and
+    a bench motor measures them better than a model with guessed numbers.
 
 Extras, not needed now:
 
