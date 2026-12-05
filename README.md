@@ -106,7 +106,7 @@ uv run --project worker karpaoke-analyse path/to/song.mp3
 
 This writes the analysis to `~/.cache/karpaoke/<sha256 of the file>/analysis.json`.
 The key is the file's content, not its name. The first run downloads the model
-weights. On a CPU it takes about as long as the song, on two cores.
+weights. On a CPU it takes about as long as the song.
 
 Useful flags:
 
