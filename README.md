@@ -22,8 +22,9 @@ beat. Karpaoke does better:
   automatically from the song. Whoever is not singing dances, and the dancers
   share the dance out between them.
 
-> **Status:** early, and simulator only. There is no hardware yet. The fish
-> lives in a 3D simulator that plays local audio files analysed offline. See
+> **Status:** early, with no hardware yet. The fish live in a 3D simulator,
+> which plays local audio files analysed offline or follows the daemon, which
+> performs the songs playing in the media player. See
 > [PLAN.md](PLAN.md) for the full design and milestones.
 
 ## How it works
@@ -230,18 +231,21 @@ cargo test --workspace
 
 Done so far: the simulated fish, file playback, offline analysis, beat
 tracking, casting singers onto several fish, dancing to the drums read as
-rhythm, phrases, shared dance figures, and the debug timeline.
+rhythm, phrases, shared dance figures, the debug timeline, and the second
+listen: the daemon performs a streamed song from the second time it plays,
+in step with its sound.
 
 Next:
 
-- **Structure:** size movement by song section (small verses, big choruses).
-- **Several lead singers:** tell them apart, so the fish can take turns.
-- **Second listen:** the fish perform a streamed song from the second time
-  it plays. The daemon already follows the player and records a first listen;
-  analysing the recording and syncing the fish to the player come next.
-- **Live analysis:** a lighter model, behind a short audio delay, for songs
-  heard for the first time.
+- **Structure:** size movement by how intense each section of the song is,
+  and move at half time on fast songs.
+- **Tuning and sync calibration:** tune the choreography by eye and ear, and
+  measure the display's lag with a click track and a flash.
+- **Pushed song ID:** let a client tell the daemon what is playing.
 - **Lyrics:** mouth shapes from aligned phonemes.
 - **Hardware:** serial output to servos in a real fish.
+
+A song's first listen is not performed, by choice: that would need a delay in
+the audio path.
 
 See [PLAN.md](PLAN.md#milestones) for details.

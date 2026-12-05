@@ -34,23 +34,20 @@ These are from memory and have not been checked for anything newer.
 ## Architecture
 
 ```
-music app ──► virtual sink "fish" ──► daemon ──(delayed audio)──► speakers
-                                        │
-                                        ├─ live analysis (envelope, beats)
-                                        ├─ cached analysis per track (if any)
-                                        │    ▲
-                                        │    └─ song ID: MPRIS, or pushed by a client
-                                        │
-                                        └─ joint targets ──► simulator  (now)
-                                                         └─► serial/servos (later)
+music app ─────────────────────────────────────────────► speakers
+    │  MPRIS: which song, roughly where      │ its stream, tapped (pw-record)
+    ▼                                        ▼
+  karpaoke-daemon (systemd user service, tray icon)
+    ├─ first whole listen: record it ──► worker ──► analysis, cached per track
+    ├─ later listens: the exact place, by matching the sound
+    ├─ choreographer: song, cast and style ──► joint targets, 200 ms ahead
+    └─ Unix socket ──► simulator, `karpaoke-daemon status`, serial/servos (later)
 ```
 
-1. The daemon creates a virtual PipeWire sink.
-2. Music is routed to that sink instead of the speakers.
-3. The daemon captures the sink's monitor, analyses the audio as it arrives, and
-   holds it in a ring buffer.
-4. After a fixed delay it plays the audio to the real output, and emits joint
-   targets timed against that delayed output.
+The daemon never sits in the audio path: the music goes straight from the
+player to the speakers, with no delay, and the daemon only listens in on it.
+A song is performed from its second listen on. There is no live analysis for
+a song's first listen; that was decided against (see below).
 
 ### Second listen
 
@@ -106,16 +103,6 @@ match is made against the stream as the player sends it, so it cannot see the
 lag a Bluetooth speaker adds afterwards. PipeWire reports a latency for some
 devices; where it does not, a number set by hand per device would cover it.
 
-### The delay
-
-The delay only matters for a song being heard for the first time, where the
-analysis has to run live. There it is the main tuning knob.
-
-- A few hundred milliseconds cancels motor lag and lets the mouth anticipate
-  syllables.
-- One to two seconds gives better beat tracking, but pause and skip feel laggy
-  by the same amount.
-
 ### Output abstraction
 
 The daemon emits one stream of timestamped joint targets (mouth, head, tail)
@@ -130,10 +117,10 @@ upstream knows which. Adding hardware later means writing one new output.
 Long-running, must never drop audio.
 
 - **Audio:** `cpal` for output and `symphonia` for decoding files in the
-  simulator; `pipewire` bindings for the virtual sink once the daemon needs it.
-- **Delay line:** `rtrb` or `ringbuf`.
-- **Live analysis:** a hand-rolled RMS envelope first, `rustfft` for onsets,
-  `aubio` bindings for beat tracking.
+  simulator. The daemon records and taps the player's stream with
+  `pw-record`, and reads the recordings with `hound`.
+- **Sound matching:** `rustfft`, for the spectral flux the daemon matches.
+- **Player and tray:** `zbus` for MPRIS, `ksni` for the tray icon.
 - **Simulator:** Bevy (3D), with `bevy_egui` and `egui_plot` for the tuning
   panel and the debug timeline.
 - **Hardware, later:** `serialport` to a microcontroller driving servos.
@@ -147,8 +134,9 @@ One Cargo workspace:
   voices, reads the drums as rhythm, and decides where each fish's joints
   should be at each moment. No audio or graphics dependencies.
 - **`karpaoke-sim`:** the Bevy app with the fish, tuning panel and timeline.
-
-The daemon becomes a fifth crate when passthrough is built.
+- **`karpaoke-daemon`:** follows the player, records, has the worker analyse,
+  finds the place by sound, and runs the show for its clients.
+- **`karpaoke-link`:** what the daemon and its clients say over the socket.
 
 `./check.sh` runs the formatter, the lints, the type checker and the tests
 for both languages.
@@ -174,8 +162,8 @@ The models that make it realistic live here, in `worker/`, run with `uv`.
   or hit starting), each with a salience. The choreography never needs to
   know which instrument a part is.
 - **Beat and downbeat (built):** the Beat This model.
-- **Structure (later):** verse and chorus detection, to size movement by song
-  section.
+- **Structure (next):** how intense each section of the song is, to size
+  movement by it (milestone 6).
 - **Lyric alignment (later, not needed yet):** WhisperX or the Montreal Forced
   Aligner, optionally seeded with synced lyrics from LRCLIB.
 
@@ -217,61 +205,36 @@ code and its module docs have the detail.
   beats of the song's own tempo. Seconds are kept for what the motors can do.
 - **By hand:** the simulator has a voice picker per fish, to try other casts.
 
-Still to do: telling several lead singers apart, so the fish can take turns
-at the lead.
+An extra, not needed now: telling several lead singers apart, so the fish
+can take turns at the lead.
 
-### Live analysis
+### A song's first listen
 
-Demucs cannot run live within a 500 ms delay: it needs audio on both sides of
-every moment, and far more compute than real time allows. A live path needs a
-lighter model, such as a small separator on a short window or a model that
-predicts the vocal level straight from the mix. The offline analysis is the
-reference to score any live method against, so it is built first.
-
-### How they join
-
-1. The daemon learns the song ID and position of the current song, from MPRIS
-   or from a client that pushes it (see below).
-2. If a cached analysis exists for the song, it plays that choreography in sync
-   with the position.
-3. If not, it falls back to live envelope and beat tracking. The worker analyses
-   the song in the background for next time.
+A song is not performed the first time it plays: it is recorded, and the
+worker analyses it in the background, a few minutes later. Performing a first
+listen would need the music routed through the daemon with a delay of half a
+second or more, to give a lighter live model time to hear ahead, and Demucs
+cannot run live at all. That delay would make every pause and skip feel late,
+and would put the daemon between the player and the speakers. The second
+listen covers the songs that get played again, which are the ones that
+matter, so live analysis is not planned.
 
 ### Song ID sources
 
-The daemon accepts the current song ID from two sources:
+- **MPRIS (built):** the daemon reads the track ID and position from the
+  player itself, and needs no cooperation from anything else.
+- **Pushed song ID (planned):** a client tells the daemon which song is
+  playing, over the daemon's socket. This covers players without usable MPRIS
+  metadata, and lets a client that already knows the song (Eva, a script) say
+  so. It carries the song ID, and optionally the position and when it was
+  measured; without them, MPRIS gives the position. A pushed ID overrides
+  MPRIS until the client clears it or the song stops. Both sources must give
+  the same ID for the same song, or the cache splits.
 
-- **MPRIS (default):** the daemon reads track ID and position from the player
-  itself. Needs no cooperation from anything else.
-- **Pushed song ID:** a client tells the daemon which song is playing, over a
-  local control socket. This covers players without usable MPRIS metadata, and
-  lets a client that already knows the song (Eva, a script) say so directly.
-
-A pushed message carries:
-
-- **Song ID (required):** an opaque string, used as the cache key. A Spotify
-  track ID or URI is the expected case.
-- **Position and the time it was measured (optional):** if absent, the daemon
-  takes position from MPRIS, and failing that assumes the song started when the
-  message arrived.
-
-Rules:
-
-- A pushed song ID overrides MPRIS until the client clears it or the audio
-  stops. After that the daemon goes back to MPRIS.
-- The song ID describes what is entering the sink now. The daemon applies its
-  own delay, so clients do not need to know about it.
-- Both sources must produce the same ID for the same song, or the cache splits.
-  The daemon normalises IDs to one form before lookup.
-
-The worker needs the full audio. Spotify only provides the stream as it plays,
-so the daemon records the first listen through the sink and the worker analyses
-that recording.
-
-The cache is one JSON file per song. For local files it lives at
-`~/.cache/karpaoke/<SHA-256 of the audio file>/analysis.json`, so it follows the
-file's content, not its name. How streamed songs map to a cache entry by song ID
-is still to be decided.
+Streamed songs are cached by the player's track ID, at
+`~/.cache/karpaoke/tracks/<track ID>/`: the recording, its analysis and the
+details of the track. Local files opened in the simulator are cached by the
+SHA-256 of their content, at `~/.cache/karpaoke/<hash>/analysis.json`.
 
 ## Simulator
 
@@ -307,8 +270,8 @@ selected fish.
 
 ### Other requirements
 
-- **File input:** play a local audio file as well as the live sink, to replay
-  the same section while tuning.
+- **File input:** play a local audio file as well as following the daemon, to
+  replay the same section while tuning.
 - **Audio is the clock:** the pose is drawn for the sample being heard, not for
   frame time.
 - **Sync offset:** the display adds a frame or two that speakers do not.
@@ -348,67 +311,66 @@ Motor noise, slack in the mechanism, and how the rubber skin deforms.
 
 ## Coexisting with eva-assistant
 
-- **Routing:** Eva moves Spotify's stream onto its echo-cancel sink, which would
-  pull it off the fish sink. The chain must be Spotify → fish sink → echo-cancel
-  sink → speakers, so Eva has to move the fish daemon's output stream instead of
-  Spotify's.
-- **Eva's voice:** must not pass through the delay. If the fish should lip-sync
-  Eva, Eva sends it the speech audio directly, ahead of playback.
-- **Ducking:** when Eva lowers Spotify's volume, the fish hears quieter audio.
-  The analysis must normalise levels.
+- **Routing:** nothing to do. The daemon taps the player's stream wherever it
+  goes, so Eva can move it onto its echo-cancel sink.
+- **Eva's voice:** if the fish should lip-sync Eva, Eva sends the speech, or
+  its analysis, to the daemon ahead of playing it.
+- **Ducking:** when Eva lowers the music, the stream the daemon taps gets
+  quieter. The sound matching compares the shape of the sound, not its level,
+  so it should hold; this is not verified.
 
 ## Known limits
 
-- **Video:** anything with picture routed through the sink will have late audio.
-  Route music only.
-- **First listen:** a new track only gets the live fallback until its analysis
-  is cached.
+- **First listen:** a new song is not performed until it has played once from
+  start to end and been analysed, a few minutes later.
+- **Bluetooth and other lag after the player:** the match is made against the
+  stream as the player sends it, so it cannot see lag a device adds later.
 - **Spotify audio analysis API:** believed closed to new apps, so all analysis
   is local. Not verified.
 
 ## Milestones
 
-The simulator comes first. It runs from a local audio file, so it does not need
-the daemon.
+The simulator came first. It runs from a local audio file, or follows the
+daemon.
 
 1. **Simulated fish (done):** workspace, actuator model, 3D fish with its
    joints driven by hand from sliders.
 2. **File playback (done):** play a local file, with the audio as the clock.
-3. **Offline analysis (done):** the worker separates vocals and drums and
-   writes the cache; the simulator loads it for the open file.
+3. **Offline analysis (done):** the worker separates the parts and writes the
+   cache; the simulator loads it for the open file.
 4. **Choreography (first pass done):** sing while the voice is heard, dance
    to the drums the rest of the time, with each joint commanded early to
-   cancel its lag. Still to tune by eye and ear.
+   cancel its lag. Still to do: tune it by eye and ear on real songs.
 5. **Debug timeline (done):** the voices, kick and snare, beats, phrases and
-   wanted versus simulated joint positions on a scrolling view. Sync
-   calibration with a click track and a flash is still to do; for now there
-   is a manual offset slider.
-6. **Rhythm (done) and structure:** beats and bars, the drums read as groove,
-   fills and entries, and phrases found from where the mix changes. Still to
-   do: movement size by song section, and half-time movement on fast songs.
-7. **Parts and several fish (first pass done):** every part of the song with
-   its notable moments, lead and backing voices, automatic casting onto one
-   to six fish, and dance figures shared between the dancers. Still to do:
-   judge the separation and the casting by ear on more songs, especially one
-   with a real choir, and several lead singers taking turns.
-8. **Second listen (working):** the daemon records a song the first time it
-   is heard whole, the worker analyses it, and on later listens the daemon
-   finds the exact position from the sound and the simulator follows it.
-   Still to do: drive real servos from the daemon rather than the
-   simulator, and a latency per output device.
-9. **Pushed song ID:** a control socket for clients that already know what
-   is playing.
-10. **Live analysis:** a virtual sink with a delay buffer and a lighter
-    model, for a song's first listen, scored against the offline analysis.
-11. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
-12. **Eva integration:** routing change, direct speech feed, ducking
-    normalisation.
-13. **Hardware:** serial output, servos, real fish.
+   wanted versus simulated joint positions on a scrolling view. Still to do:
+   sync calibration with a click track and a flash, in place of the manual
+   offset slider.
+6. **Rhythm (done) and structure (next):** beats and bars, the drums read as
+   groove, fills and entries, and phrases found from where the mix changes.
+   Still to do: movement sized by how intense each section of the song is,
+   and half-time movement on fast songs.
+7. **Parts and several fish (done):** every part of the song with its
+   notable moments, lead and backing voices, automatic casting onto one to
+   six fish, and dance figures shared between the dancers.
+8. **Second listen (done):** the daemon follows the player, records a song
+   the first time it is heard whole, has the worker analyse it, and on later
+   listens finds the exact place from the sound and runs the show over its
+   socket. It runs as a systemd user service with a tray icon.
+9. **Pushed song ID:** the daemon's socket takes the song from clients that
+   already know what is playing.
+10. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
+11. **Eva integration:** a direct speech feed, so the fish can lip-sync Eva.
+12. **Hardware:** serial output from the daemon, servos, a real fish, and a
+    latency per output device.
+
+Extras, not needed now:
+
+- Several lead singers taking turns at the lead.
+- Judging the separation and the casting by ear on more songs, especially one
+  with a real choir.
 
 ## Open questions
 
 - Buy a Billy Bass and refit it with servos, or build a fish from scratch?
-- How long a delay is tolerable for pause and skip in daily use?
-- How a streamed song's ID maps to a cache entry.
-- Control socket transport and message format: a Unix socket with JSON lines is
-  the simplest start; D-Bus is the alternative.
+- How to measure the lag a Bluetooth speaker adds, where PipeWire does not
+  report it.
