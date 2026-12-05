@@ -235,14 +235,13 @@ cargo test --workspace
 
 Done so far: the simulated fish, file playback, offline analysis, beat
 tracking, casting singers onto several fish, dancing to the drums read as
-rhythm, phrases, shared dance figures, the debug timeline, and the second
-listen: the daemon performs a streamed song from the second time it plays,
-in step with its sound.
+rhythm, phrases, shared dance figures, dancing sized by how intense each
+section is and at half time on fast songs, the debug timeline, and the
+second listen: the daemon performs a streamed song from the second time it
+plays, in step with its sound.
 
 Next:
 
-- **Structure:** size movement by how intense each section of the song is,
-  and move at half time on fast songs.
 - **Tuning and sync calibration:** tune the choreography by eye and ear, and
   measure the display's lag with a click track and a flash.
 - **Pushed song ID:** let a client tell the daemon what is playing.
