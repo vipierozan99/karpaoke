@@ -157,13 +157,13 @@ nothing of songs, beats or casts.
 │        ▼ frames(now, rig) for every output                        │
 │  ┌──────────────┬───────────────┬─────────────────────────────┐  │
 │  │ socket client│ socket client │ device output               │  │
-│  │ (simulator)  │ (status)      │  serial port, hotplug       │  │
+│  │ (simulator)  │ (status)      │  UDP, found by mDNS         │  │
 │  │              │               │  frames → binary            │  │
 │  │              │               │  clock offset (ping/pong)   │  │
 │  │              │               │  Hello → rig                │  │
 │  └──────┬───────┴───────┬───────┴──────────────┬──────────────┘  │
 └─────────┼───────────────┼──────────────────────┼─────────────────┘
-          ▼ Unix socket   ▼                      ▼ USB serial
+          ▼ Unix socket   ▼                      ▼ Wi-Fi (UDP)
        simulator       status          firmware: calibration, control
                                        loop, safety, its own clock
 ```
@@ -171,10 +171,10 @@ nothing of songs, beats or casts.
 **No separate bridge.** Talking to the device is transport, like the Unix
 socket, not knowledge of the hardware, so it lives in the daemon: one
 module (`device.rs`) that `send_all` treats like any other client, with a
-serial writer where a socket client has a stream. A separate process would
+UDP socket where a socket client has a stream. A separate process would
 add a unit to supervise, a hop on a timing path, and a way round for the
-tray to hear of faults. It becomes worth it only if the fish sits on
-another machine, and the module moves out cheaply then.
+tray to hear of faults. The fish is on Wi-Fi, so it already need not sit
+next to the computer.
 
 **The rig.** What a device tells the daemon about itself, and all the
 choreographer may know of the hardware:
@@ -257,9 +257,17 @@ buffer on the device. A batch replaces everything from its start on, so a
 seek or a pause needs nothing more. The firmware interpolates the steps for
 a 1 kHz control loop.
 
+Over Wi-Fi the fish's power saving must be off: on, it holds incoming
+packets for 100 to 300 ms; off, they take 1 to 5 ms, with the odd spike
+past 100 ms that the 150 ms of steps in hand rides out. UDP, not TCP: a
+lost datagram costs nothing, where TCP would hold back everything behind
+it.
+
 **Clocks.** The firmware knows only its own clock. The daemon pings it
-about once a second, keeps the offset, and stamps each batch in device
-time. Crystal drift, a few ms a minute, is taken up by the pings.
+every few seconds in short bursts, keeps the pings with the shortest round
+trip, takes the offset from them and smooths it, and stamps each batch in
+device time. Over Wi-Fi this is good to about 1 ms, well within a 10 ms
+step. Crystal drift, up to about 36 ms an hour, is taken up by the pings.
 
 ```
  firmware                         daemon (device output)
@@ -271,6 +279,7 @@ time. Crystal drift, a few ms a minute, is taken up by the pings.
     │── Status{buffered_until, faults} ──────────────►│ tray: "fish 2 stalled"
     │── Positions{t, pos}, ~20 Hz, optional ─────────►│ timeline: wanted vs measured
     │ no frames for 300 ms: eases to rest, then motors off
+    │   (never freezes: a head stopped out is a stalled motor)
 ```
 
 **Inside the firmware:**
@@ -307,8 +316,42 @@ songs, 36 minutes, three fish; positions are fractions of a joint's travel):
   that long needs either a mechanism that holds without power or a
   `max_hold` the choreographer respects. This decides option C.
 - **Head and tail move together:** 54% of tail moves come while the head is
-  out (73% with one fish). The Billy Bass models with one motor for both
-  are ruled out unless the choreography gives that up.
+  out (73% with one fish). On the Billy Bass models with one motor for both,
+  the choreographer keeps the tail still while the head is out, which loses
+  those moves; hence the three-motor model below.
+
+**The fish.** A used original Big Mouth Billy Bass, 1999 to 2005 (copyright
+year on the back), which has a motor for each of mouth, head and tail. The
+15th anniversary edition (2014) and the fish sold since have one motor for
+head and tail, turning the head one way and flapping the tail the other;
+they would work, with `[[head, tail]]` exclusive. The Alexa model's (2018)
+layout is unconfirmed. What builders have measured or found:
+
+- **A spring returns every joint.** The motor drives it out, through a
+  plastic pinion on the motor shaft, to a hard stop; there is no clutch and
+  no sensing. Holding the head out stalls its motor, at about **0.8 A at
+  6 V**, hence `max_hold`; with a sensor the firmware can also cut the
+  current to what the spring needs. The pinions crack or slip, stalling
+  seems to cause it, so buy a spare fish.
+- **Full travel at 6 V:** head 0.4 s out, 0.35 s back; tail and mouth 0.25
+  s out, 0.2 s back. Close to the limits the simulator is tried with.
+- **Power:** the motors want 6 to 7.5 V, and at 5 V the head and tail
+  barely move. A 6 V wall supply, the motors on their own rail and the 3.3 V
+  logic behind a regulator and a bulk capacitor: an ESP32 build on one of
+  these fish restarted when the motors pulled the supply down.
+- **Room:** the head and tail motor is easy to reach inside the case; the
+  mouth motor is deeper in the body. A magnet and a hall sensor at each
+  pivot looks feasible; the board likely sits in the base or outside it.
+
+**The board and the link.** An ESP32-C3 on Wi-Fi: cheap, Espressif keeps its
+Rust Wi-Fi stack (`esp-hal`, `esp-radio` with Embassy), and it has PWM and
+ADC enough for three joints. Two dual H-bridges (TB6612 or DRV8833) drive the
+three motors. Bluetooth LE was ruled out: on Linux the host sets the
+connection interval, the throughput margin is thin, and there is no
+discovery or ping for free. The Pico 2 W is the fallback, its Wi-Fi driver
+being less proven. Sources: Ian Renton's Big Mouth Phatt Bass,
+automateeverything's Billy Bass hack, erepairmusings' teardown, the
+rubberfish wiki, and Espressif's Wi-Fi power-save guide.
 
 **Protocol changes:**
 
@@ -318,9 +361,13 @@ songs, 36 minutes, three fish; positions are fractions of a joint's travel):
   the strictest of the clients'. Still to come: the number of fish a
   device has, and an optional `Positions` for a client to send measured
   positions back for the timeline.
-- Serial: binary, `postcard` with COBS framing, carrying `Hello`,
-  `Ping`/`Pong`, `Frames`, `Status`, `Positions` and `Rest`, in a small
-  `no_std` crate (`karpaoke-wire`) that the firmware builds too.
+- Device: binary, `postcard`, one message to a UDP datagram (so no
+  framing), carrying `Hello`, `Ping`/`Pong`, `Frames`, `Status`,
+  `Positions` and `Rest`, in a small `no_std` crate (`karpaoke-wire`) that
+  the firmware builds too. Each `Frames` carries a sequence number, so a
+  late datagram never overwrites a newer one. The fish announces itself
+  over mDNS (`edge-mdns`), or failing that by a UDP broadcast the daemon
+  listens for. USB stays for flashing and logs.
 
 ## Languages
 
@@ -335,9 +382,10 @@ Long-running, must never drop audio.
 - **Player and tray:** `zbus` for MPRIS, `ksni` for the tray icon.
 - **Simulator:** Bevy (3D), with `bevy_egui` and `egui_plot` for the tuning
   panel and the debug timeline.
-- **Hardware (planned):** `serialport` in the daemon's device output, and
-  `postcard` over COBS to the firmware. Firmware in Rust with Embassy on a
-  Raspberry Pi Pico, sharing the `karpaoke-wire` crate.
+- **Hardware (planned):** a UDP socket in the daemon's device output, and
+  `postcard` datagrams to the firmware. Firmware in Rust with Embassy on an
+  ESP32-C3 (`esp-hal`, `esp-radio`, `edge-mdns`), sharing the
+  `karpaoke-wire` crate.
 
 One Cargo workspace:
 
@@ -601,14 +649,18 @@ daemon.
        joints that cannot move at once, and how long the head may be held
        out.
     5. The device output in the daemon and the `karpaoke-wire` crate,
-       tested against a pretend device on a virtual serial port.
+       tested against a pretend device on a local UDP port.
     6. The firmware's core (buffer, interpolation, safety limiter,
        watchdog) as a `no_std` library tested on the host.
 
-    Then a bench motor for the control loop and real numbers, then the
-    fish. A detailed DC motor model in the simulator was dropped: the
-    control loop, the spring and the heat are the firmware's business, and
-    a bench motor measures them better than a model with guessed numbers.
+    Then the fish itself, with no bench motor first: a used fish costs
+    about what the bench parts would, and only the fish has the spring,
+    the gears and the stops that decide the hold. First its motors open
+    loop through their own wires, measuring travel times and stall current,
+    then a hall sensor at each joint and the control loop. A detailed DC
+    motor model in the simulator was dropped: the control loop, the spring
+    and the heat are the firmware's business, and the fish measures them
+    better than a model with guessed numbers.
 
 Extras, not needed now:
 
@@ -618,12 +670,13 @@ Extras, not needed now:
 
 ## Open questions
 
-- Which fish: leaning to a Billy Bass with its own DC motors and a hall
-  sensor at each joint for closed-loop control, falling back to its
-  motors open loop, or to servos in the same shell. Which model years have
-  a separate head and tail motor, and is there room for the sensors?
-- How the head holds out for tens of seconds: a mechanism that holds without
-  power, a lower holding current, or a `max_hold` the choreographer keeps to
-  by easing back or passing the singing between fish.
+- Whether a magnet and a hall sensor fit at each pivot of the 1999 to 2005
+  fish, the mouth's especially, and whether its motors run well closed loop
+  or should stay open loop, or give way to servos in the same shell.
+- How long the head may be held out: what current holds it against the
+  spring, and how long the motor and its pinion take that. This sets
+  `max_hold`, which the choreographer already keeps to.
+- Whether Wi-Fi's odd long spike is rare enough on a home network, or the
+  daemon should send further ahead.
 - Whether the microphone measurement of the output delay is steady enough
   across rooms and volumes to keep one number per device.
