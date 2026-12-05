@@ -163,6 +163,13 @@ impl Part {
         Some(self.events[after.checked_sub(1)?])
     }
 
+    /// The events after `from` and up to `to`, in time order.
+    pub fn events_between(&self, from: f32, to: f32) -> &[Event] {
+        let first = self.events.partition_point(|event| event.time <= from);
+        let after = self.events.partition_point(|event| event.time <= to);
+        &self.events[first..after.max(first)]
+    }
+
     /// The strongest event within `window` seconds either side of `time`.
     pub fn strongest_near(&self, time: f32, window: f32) -> Option<Event> {
         let first = self
@@ -190,7 +197,7 @@ impl Part {
 
 /// The value of a `level` list at `time` seconds, blending between the two
 /// nearest values. Zero outside the list.
-fn level_at(level: &[f32], rate: f32, time: f32) -> f32 {
+pub(crate) fn level_at(level: &[f32], rate: f32, time: f32) -> f32 {
     let position = time * rate;
     if position < 0.0 || level.is_empty() {
         return 0.0;
@@ -264,15 +271,6 @@ pub(crate) mod testing {
                     events,
                 },
             );
-            self
-        }
-
-        /// Set the level of a part already added, from `from` to `to`
-        /// seconds.
-        pub fn level(mut self, name: &str, from: f32, to: f32, level: f32) -> Self {
-            let part = self.analysis.parts.get_mut(name).expect("part added");
-            let end = ((to * 100.0) as usize).min(part.level.len());
-            part.level[(from * 100.0) as usize..end].fill(level);
             self
         }
 

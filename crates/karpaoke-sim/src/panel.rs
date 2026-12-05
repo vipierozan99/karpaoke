@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use egui::Color32;
-use karpaoke_choreography::{Choreographer, Role, Style};
+use karpaoke_choreography::{CASTABLE, Choreographer, Role, Style};
 use karpaoke_core::Joint;
 
 use crate::audio::panel::AudioPanel;
@@ -74,10 +74,12 @@ fn draw_fish_picker(ui: &mut egui::Ui, rig: &mut Rig) {
 
 /// One line per fish: its part, and what it is doing right now.
 fn draw_cast(ui: &mut egui::Ui, rig: &mut Rig, choreographer: &mut Choreographer, heard: f32) {
+    // The voices; everything else in the song is danced to, not sung.
     let parts: Vec<String> = choreographer
         .analysis()
         .present_parts()
         .map(|(name, _)| name.to_owned())
+        .filter(|name| CASTABLE.contains(&name.as_str()))
         .collect();
     let spotlight = choreographer.spotlight(heard);
     let mut recast = None;
@@ -92,6 +94,12 @@ fn draw_cast(ui: &mut egui::Ui, rig: &mut Rig, choreographer: &mut Choreographer
             egui::ComboBox::from_id_salt(("cast", index))
                 .selected_text(main)
                 .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(role.sings.is_empty(), "nothing")
+                        .clicked()
+                    {
+                        recast = Some((index, Role::dancer()));
+                    }
                     for part in &parts {
                         if ui.selectable_label(part == main, part).clicked() && part != main {
                             recast = Some((index, Role::of(part)));
@@ -130,11 +138,10 @@ fn describe(role: &Role) -> String {
         Some(rest) if !rest.is_empty() => format!(" When that is silent: {}.", rest.join(", ")),
         _ => String::new(),
     };
-    format!(
-        "Sings {}.{also} Dances to the {}.",
-        role.main_part().unwrap_or("nothing"),
-        role.accent
-    )
+    match role.main_part() {
+        Some(part) => format!("Sings {part}.{also} Dances the rest of the time."),
+        None => "Only dances.".to_owned(),
+    }
 }
 
 fn draw_joints(ui: &mut egui::Ui, rig: &mut Rig, following: bool) {
@@ -202,18 +209,7 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
     );
     slider(&mut style.mouth_open_level, 1.5, "", "mouth wide at level");
     slider(&mut style.mouth_curve, 2.0, "", "mouth curve");
-    slider(
-        &mut style.mouth_note_length,
-        0.5,
-        " s",
-        "instrument note length",
-    );
-    slider(
-        &mut style.mouth_note_salience,
-        1.0,
-        "",
-        "instrument notes above salience",
-    );
+    slider(&mut style.mouth_smoothing, 0.5, " s", "mouth smoothing");
     slider(
         &mut style.head_turn_early,
         1.0,
@@ -229,6 +225,12 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
     );
     slider(&mut style.head_nod, 1.0, "", "head nod size");
     slider(&mut style.head_nod_length, 0.5, " s", "head nod length");
+    slider(
+        &mut style.head_fastest,
+        1.0,
+        " s",
+        "snare faster than this: head, then tail",
+    );
     slider(&mut style.head_bump, 1.0, "", "head bump, singing");
     slider(
         &mut style.head_bump_standout,
@@ -239,9 +241,25 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
     slider(&mut style.tail_flap, 1.0, "", "tail flap, dancing");
     slider(&mut style.tail_flap_singing, 1.0, "", "tail flap, singing");
     slider(&mut style.tail_flap_length, 0.5, " s", "tail flap length");
-    slider(&mut style.tail_off_turn, 1.0, "", "tail flap, off its turn");
-    slider(&mut style.quiet_beat, 1.0, "", "movement left without hits");
-    slider(&mut style.accent_window, 0.25, " s", "hit counts within");
+    slider(&mut style.hit_salience, 1.0, "", "drum hits above salience");
+    slider(
+        &mut style.soft_hit,
+        1.0,
+        "",
+        "soft hit, share of a hard one",
+    );
+    slider(
+        &mut style.entry_breath,
+        8.0,
+        " beats",
+        "stillness after the drums come in",
+    );
+    slider(
+        &mut style.quiet_beat,
+        1.0,
+        "",
+        "movement in a song with no drums",
+    );
     if ui.button("Reset style").clicked() {
         *style = Style::default();
     }

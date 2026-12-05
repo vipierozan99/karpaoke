@@ -130,30 +130,43 @@ kept stems next time, which makes tuning the later steps quick.
 The analysis says what is in the song; a separate step decides which fish does
 what. It works for any number of fish.
 
-- **Roles:** a role is a list of parts to sing, in order of preference, and a
-  part whose hits size the dancing. A fish sings the first of its parts that
-  is playing and dances when none is.
-- **Automatic casting:** roles go out in this order: lead voice, backing
-  voices, rhythm (mouths the snare, dances to the kick), then instruments from
-  loudest to quietest. Extra fish join the backing voices, or double the
-  supporting roles when there are none. Parts no fish took are shared among
-  the supporting fish as something to pick up when their own part rests. A
-  fish on its own sings every voice.
-- **Ensemble rules:** instruments give way to voices. The fish with the
-  spotlight turns its head out fully and the other singers turn less. Dancing
-  fish flap their tails on alternate beats.
-- **Solos:** a fish that is there for a voice mouths an instrument only where
-  the song features it: a stretch of four seconds or more with no voice, in
-  which the instrument plays clearly louder than it does under the voice.
-- **Highlights:** a singing fish dips its head on the beats that outweigh the
-  bars around them: a band hit, a section starting, parts coming back in
-  after a stop. A groove that repeats has none.
-- **Resting with the drums:** the tail and the dancing nod keep still while
-  the part a fish dances to rests.
+- **Roles:** a role is a list of voices to sing, in order of preference. A
+  fish sings the first of them that is heard and dances when none is.
+- **Singers only:** the only roles are lead and backing. No fish plays an
+  instrument or the drums; those parts are still analysed, since the drums
+  drive the dancing and the rest help find the highlights.
+- **Automatic casting:** the first fish sings the lead and every other fish
+  the backing voices. A fish on its own sings every voice. Where the song has
+  no backing voices the other fish only dance.
+- **Ensemble rules:** the fish with the spotlight turns its head out fully
+  and the other singers turn less. Every fish dances the same way whenever it
+  is not singing.
+- **The drums move the bodies:** a kick flaps the tail and a snare nods the
+  head, each as far as the hit is hard. Nothing moves just to keep time, so
+  the fish do what the drummer does and are still when the drums stop. Snare
+  hits too close together for the head are shared out, head then tail then
+  head, and hits faster than a move can be held are each cut short, so a roll
+  reads as separate hits. Only a voice turns a head out to sing. A song with
+  no drums at all falls back on a small move on each beat.
+- **Room around a drum entry:** the few hits that bring the drums in after a
+  rest are left to stand on their own. The fish make those moves, then hold
+  still for two beats before picking up the groove.
+- **Beats, not seconds:** anything that describes the music (how long a rest
+  is, which hits belong together, how long to hold still) is measured in
+  beats of the song's own tempo, taken from the beats around that moment.
+  Seconds are kept for what the motors and the analysis can do: how long a
+  move is held, how fast the head can nod, timing slack.
+- **Smoothed mouth:** the mouth follows a voice's loudness averaged over about
+  a tenth of a second, so it shapes syllables without chattering.
+- **Highlights:** the beats that outweigh the bars around them: a band hit, a
+  section starting, parts coming back in after a stop. A groove that repeats
+  has none. On one, a singing fish dips its head, and a dancing fish makes
+  the move for that hit a full one. One hit is always one move, and a
+  highlight with no drum hit on it moves no dancer.
 - **By hand:** the simulator has a part picker per fish, to try other casts.
 
-Still to do: phrase-level trading (call and response between fish), and
-choosing which instrument fronts an instrumental break.
+Still to do: telling several lead singers apart, so the fish can take turns
+at the lead.
 
 ### Live analysis
 
@@ -235,8 +248,9 @@ The model runs at a fixed step, independent of frame rate.
 
 ### Debug timeline
 
-A scrolling view with one lane per part of the song (its level, where it
-plays, and its notable moments, in the colour of the fish cast for it), the
+A scrolling view of what the fish act on: a lane per voice (its level and
+where it sings, in the colour of the fish cast for it), a lane each for the
+kick and the snare (a stem per hit, in the colour of the joint it moves), the
 beats, and commanded versus simulated joint positions for the selected fish.
 
 ### Other requirements
@@ -314,7 +328,7 @@ the daemon.
 4. **Choreography (first pass done):** sing during sung phrases, dance between
    them (tail on each beat, head on each bar, sized by the drums), with each
    joint commanded early to cancel its lag. Still to tune by eye and ear.
-5. **Debug timeline (done):** a lane per part, the beats, and wanted versus
+5. **Debug timeline (done):** the voices, kick and snare, the beats, and wanted versus
    simulated joint positions on a scrolling view. Sync calibration with
    a click track and a flash is still to do; for now there is a manual offset
    slider.

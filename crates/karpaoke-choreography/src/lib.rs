@@ -9,5 +9,5 @@ pub mod cast;
 mod choreographer;
 
 pub use analysis::{Analysis, Beats, Event, Part};
-pub use cast::Role;
+pub use cast::{CASTABLE, Role};
 pub use choreographer::{Beat, Choreographer, Style};

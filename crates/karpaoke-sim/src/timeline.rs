@@ -1,6 +1,7 @@
-//! Debug timeline: the parts the analysis heard in the song, each on its own
-//! lane, then what the selected fish was meant to do and what its motors
-//! actually did, scrolling past the present.
+//! Debug timeline: the parts of the song the fish act on, each on its own
+//! lane (the voices they sing, and the kick and snare they dance to), then
+//! what the selected fish was meant to do and what its motors actually did,
+//! scrolling past the present.
 
 use std::ops::RangeInclusive;
 
@@ -28,11 +29,13 @@ const Y_AXIS_WIDTH: f32 = 52.0;
 /// level and events can rise above it.
 const LANE_BASE: f32 = 0.12;
 const LANE_REACH: f32 = 0.8;
-/// The order of the lanes, top to bottom. Parts not named here come last.
-const LANE_ORDER: [&str; 11] = [
-    "lead", "backing", "vocals", "drums", "kick", "snare", "hihat", "bass", "guitar", "piano",
-    "other",
-];
+/// The voices, top to bottom. "vocals" is every voice together, and only
+/// gets a lane when a fish sings it or the song has no separate lead.
+const VOICE_LANES: [&str; 3] = ["lead", "backing", "vocals"];
+/// The drums the fish dance to, each with the joint it moves. A song whose
+/// drums could not be told apart shows them whole, on the tail's lane.
+const DRUM_LANES: [(&str, Joint); 2] = [("kick", Joint::Tail), ("snare", Joint::Head)];
+const WHOLE_DRUMS: &str = "drums";
 
 /// A part no fish has as its own.
 const UNCAST: Color32 = Color32::from_rgb(125, 125, 125);
@@ -98,8 +101,9 @@ pub fn draw(
             }
             ui.label("· coloured lines: where the motor got to")
                 .on_hover_text(
-                    "Each lane is one part of the song: its level, a bar where it plays and \
-                     a stem at each notable moment, in the colour of the fish cast for it.",
+                    "A voice lane shows the voice's level and a bar where it sings, in the \
+                     colour of the fish cast for it. A drum lane shows a stem at each hit, \
+                     in the colour of the joint it moves; faint hits are too soft to count.",
                 );
         });
         if !settings.open {
@@ -143,20 +147,56 @@ fn row(name: &str, height: f32, show_time_axis: bool) -> Plot<'_> {
         .show_y(false)
 }
 
-/// One lane per part of the song, top to bottom.
+/// What a lane shows, and in which colour.
+enum Lane {
+    /// Sung by the fish cast for it, if any.
+    Voice,
+    /// Danced to with this joint.
+    Drum(Joint),
+}
+
+/// The lanes for this song, top to bottom.
+fn lanes(choreographer: &Choreographer) -> Vec<(&str, &Part, Lane)> {
+    let analysis = choreographer.analysis();
+    let sung = |name: &str| {
+        choreographer
+            .cast()
+            .iter()
+            .any(|role| role.main_part() == Some(name))
+    };
+    let mut lanes = Vec::new();
+    for name in VOICE_LANES {
+        let Some(part) = analysis.part(name) else {
+            continue;
+        };
+        let whole = name == "vocals";
+        if !whole || sung(name) || analysis.part("lead").is_none() {
+            lanes.push((name, part, Lane::Voice));
+        }
+    }
+    let drums = lanes.len();
+    for (name, joint) in DRUM_LANES {
+        if let Some(part) = analysis.part(name) {
+            lanes.push((name, part, Lane::Drum(joint)));
+        }
+    }
+    if lanes.len() == drums
+        && let Some(part) = analysis.part(WHOLE_DRUMS)
+    {
+        lanes.push((WHOLE_DRUMS, part, Lane::Drum(Joint::Tail)));
+    }
+    lanes
+}
+
+/// One lane per part the fish act on, top to bottom.
 fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start: f32, end: f32) {
     let analysis = choreographer.analysis();
-    let mut lanes: Vec<(&str, &Part)> = analysis.present_parts().collect();
-    lanes.sort_by_key(|(name, _)| {
-        LANE_ORDER
-            .iter()
-            .position(|known| known == name)
-            .unwrap_or(LANE_ORDER.len())
-    });
+    let lanes = lanes(choreographer);
     let count = lanes.len();
     // Lane `i` from the top spans this height upwards from its floor.
     let floor = |lane: usize| (count - 1 - lane) as f32;
-    let names: Vec<String> = lanes.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let names: Vec<String> = lanes.iter().map(|(name, ..)| (*name).to_owned()).collect();
+    let counts = choreographer.style.hit_salience;
 
     row("parts", LANE_HEIGHT * count.max(1) as f32, false)
         .show_grid([false, false])
@@ -187,36 +227,49 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
                 }
             }
 
-            for (lane, (name, part)) in lanes.iter().enumerate() {
-                // The first fish cast for the part gives the lane its colour.
-                let colour = choreographer
-                    .cast()
-                    .iter()
-                    .position(|role| role.main_part() == Some(name))
-                    .map_or(UNCAST, fish_colour);
+            for (lane, (name, part, kind)) in lanes.iter().enumerate() {
                 let base = floor(lane) + LANE_BASE;
                 let lift = |amount: f32| (base + LANE_REACH * amount.clamp(0.0, 1.0)) as f64;
-
-                plot.line(
-                    curve("", start, end, |t| lift(analysis.level(name, t)) as f32)
-                        .color(colour.gamma_multiply(0.45)),
-                );
-                for &(span_start, span_end) in &part.spans {
-                    if span_end >= start && span_start <= end {
-                        let bar = vec![
-                            [span_start as f64, base as f64],
-                            [span_end as f64, base as f64],
-                        ];
-                        plot.line(Line::new("", bar).color(colour).width(3.0));
+                match kind {
+                    Lane::Voice => {
+                        // The first fish cast for the voice gives the lane
+                        // its colour.
+                        let colour = choreographer
+                            .cast()
+                            .iter()
+                            .position(|role| role.main_part() == Some(name))
+                            .map_or(UNCAST, fish_colour);
+                        plot.line(
+                            curve("", start, end, |t| lift(analysis.level(name, t)) as f32)
+                                .color(colour.gamma_multiply(0.6)),
+                        );
+                        for &(span_start, span_end) in &part.spans {
+                            if span_end >= start && span_start <= end {
+                                let bar = vec![
+                                    [span_start as f64, base as f64],
+                                    [span_end as f64, base as f64],
+                                ];
+                                plot.line(Line::new("", bar).color(colour).width(3.0));
+                            }
+                        }
                     }
-                }
-                // Stems as tall as the moment is notable.
-                for event in part.events.iter().filter(|event| in_window(event.time)) {
-                    let stem = vec![
-                        [event.time as f64, base as f64],
-                        [event.time as f64, lift(event.salience)],
-                    ];
-                    plot.line(Line::new("", stem).color(colour).width(1.5));
+                    Lane::Drum(joint) => {
+                        let colour = JOINT_COLOURS[joint.index()];
+                        // A stem as tall as the hit is hard; faint if it is
+                        // too soft to move the fish.
+                        for hit in part.events.iter().filter(|hit| in_window(hit.time)) {
+                            let stem = vec![
+                                [hit.time as f64, base as f64],
+                                [hit.time as f64, lift(hit.strength)],
+                            ];
+                            let (colour, width) = if hit.salience >= counts {
+                                (colour, 2.0)
+                            } else {
+                                (colour.gamma_multiply(0.3), 1.0)
+                            };
+                            plot.line(Line::new("", stem).color(colour).width(width));
+                        }
+                    }
                 }
             }
 
