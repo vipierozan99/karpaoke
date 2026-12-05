@@ -35,3 +35,23 @@ torchaudio = { index = "pytorch-cpu" }
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+    "ty>=1.2.0",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# Errors, unused code, import order, likely bugs, simpler ways to write
+# things, newer syntax, naming, and ruff's own checks.
+select = ["E", "F", "W", "I", "B", "SIM", "UP", "N", "C4", "PTH", "RET", "PL", "RUF"]
+ignore = [
+    # The thresholds live in named constants; the rest are plain arithmetic.
+    "PLR2004",
+    # The slow libraries are imported where they are used, so --help is quick.
+    "PLC0415",
+]

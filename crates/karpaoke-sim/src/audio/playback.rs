@@ -119,7 +119,11 @@ impl Player {
     /// device's output latency, as far as the device reports it.
     pub fn heard_secs(&self) -> f32 {
         let seeking = self.shared.seek.load(Ordering::Relaxed) != NO_SEEK;
-        let anchor = *self.shared.anchor.lock().unwrap_or_else(|e| e.into_inner());
+        let anchor = *self
+            .shared
+            .anchor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(anchor) = anchor.filter(|_| self.is_playing() && !seeking) else {
             return self.position_secs();
         };
@@ -129,7 +133,7 @@ impl Player {
             Some(elapsed) => elapsed.as_secs_f64(),
             None => -(anchor.heard_at - now).as_secs_f64(),
         };
-        let rate = self.track.sample_rate as f64;
+        let rate = f64::from(self.track.sample_rate);
         let frame = anchor.frame + since_heard * rate;
         (frame.clamp(0.0, self.track.frames() as f64) / rate) as f32
     }
@@ -187,7 +191,7 @@ where
     let out_channels = config.channels as usize;
     // Track frames consumed per output frame. Not 1.0 when the device runs at
     // a different sample rate from the file.
-    let step = track.sample_rate as f64 / config.sample_rate as f64;
+    let step = f64::from(track.sample_rate) / f64::from(config.sample_rate);
     let mut cursor = 0.0;
 
     device.build_output_stream(

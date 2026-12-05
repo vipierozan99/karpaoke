@@ -132,7 +132,17 @@ entry once. It also adds Karpaoke to the app grid and search, launched with
 crates/karpaoke-sim/desktop/install.sh
 ```
 
-### Tests
+### Tests and checks
+
+```sh
+./check.sh
+```
+
+This runs everything a change should pass: `cargo fmt`, `cargo clippy` with
+the lints set in `Cargo.toml`, the tests, and for the worker `ruff` and the
+`ty` type checker. It needs rustfmt and clippy, which come with rustup
+(`rustup component add rustfmt clippy`) or as packages (`sudo dnf install
+rustfmt clippy`). To run only the tests:
 
 ```sh
 cargo test --workspace

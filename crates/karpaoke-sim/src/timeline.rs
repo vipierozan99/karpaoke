@@ -231,15 +231,19 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
             for beat in choreographer.beats() {
                 if in_window(beat.time) {
                     let colour = if beat.downbeat { DOWNBEAT } else { BEAT };
-                    plot.vline(VLine::new("", beat.time as f64).color(colour).width(1.0));
+                    plot.vline(
+                        VLine::new("", f64::from(beat.time))
+                            .color(colour)
+                            .width(1.0),
+                    );
                 }
             }
             // Each phrase start, with the figure the dancers take from it.
             for &phrase in rhythm.phrases() {
                 if in_window(phrase) {
-                    plot.vline(VLine::new("", phrase as f64).color(PHRASE).width(2.0));
+                    plot.vline(VLine::new("", f64::from(phrase)).color(PHRASE).width(2.0));
                     let (figure, _) = choreographer.figure_at(phrase);
-                    let corner = PlotPoint::new(phrase as f64, count.max(1) as f64);
+                    let corner = PlotPoint::new(f64::from(phrase), count.max(1) as f64);
                     plot.text(
                         Text::new("", corner, format!(" {}", figure.name()))
                             .anchor(egui::Align2::LEFT_TOP)
@@ -250,7 +254,7 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
 
             for (lane, (name, part, kind)) in lanes.iter().enumerate() {
                 let base = floor(lane) + LANE_BASE;
-                let lift = |amount: f32| (base + LANE_REACH * amount.clamp(0.0, 1.0)) as f64;
+                let lift = |amount: f32| f64::from(base + LANE_REACH * amount.clamp(0.0, 1.0));
                 match kind {
                     Lane::Voice => {
                         // The first fish cast for the voice gives the lane
@@ -267,8 +271,8 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
                         for &(span_start, span_end) in &part.spans {
                             if span_end >= start && span_start <= end {
                                 let bar = vec![
-                                    [span_start as f64, base as f64],
-                                    [span_end as f64, base as f64],
+                                    [f64::from(span_start), f64::from(base)],
+                                    [f64::from(span_end), f64::from(base)],
                                 ];
                                 plot.line(Line::new("", bar).color(colour).width(3.0));
                             }
@@ -284,8 +288,8 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
                                 HitKind::Dropped => (colour.gamma_multiply(0.3), 1.0),
                             };
                             let stem = vec![
-                                [hit.time as f64, base as f64],
-                                [hit.time as f64, lift(size)],
+                                [f64::from(hit.time), f64::from(base)],
+                                [f64::from(hit.time), lift(size)],
                             ];
                             plot.line(Line::new("", stem).color(colour).width(width));
                         }
@@ -293,7 +297,7 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
                 }
             }
 
-            plot.vline(VLine::new("", now as f64).color(NOW));
+            plot.vline(VLine::new("", f64::from(now)).color(NOW));
         });
 }
 
@@ -326,21 +330,26 @@ fn draw_joint(
                 .into_iter()
                 .flat_map(|fish| &fish.history)
                 .filter(|sample| sample.time >= start)
-                .map(|sample| [sample.time as f64, sample.positions[joint.index()] as f64])
+                .map(|sample| {
+                    [
+                        f64::from(sample.time),
+                        f64::from(sample.positions[joint.index()]),
+                    ]
+                })
                 .collect();
             plot.line(
                 Line::new("moved", moved)
                     .color(JOINT_COLOURS[joint.index()])
                     .width(2.0),
             );
-            plot.vline(VLine::new("", now as f64).color(NOW));
+            plot.vline(VLine::new("", f64::from(now)).color(NOW));
         });
 }
 
 fn set_bounds(plot: &mut PlotUi<'_>, start: f32, end: f32, bottom: f64, top: f64) {
     plot.set_plot_bounds(PlotBounds::from_min_max(
-        [start as f64, bottom],
-        [end as f64, top],
+        [f64::from(start), bottom],
+        [f64::from(end), top],
     ));
 }
 
@@ -350,7 +359,7 @@ fn curve<'a>(name: &str, start: f32, end: f32, mut value: impl FnMut(f32) -> f32
     let points: PlotPoints<'_> = (0..count)
         .map(|i| {
             let time = start + i as f32 * CURVE_STEP;
-            [time as f64, value(time) as f64]
+            [f64::from(time), f64::from(value(time))]
         })
         .collect();
     Line::new(name, points)

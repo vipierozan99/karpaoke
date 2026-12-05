@@ -1,6 +1,7 @@
 //! The analysis the offline worker writes for a song.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -63,7 +64,10 @@ impl Analysis {
     /// Load the cached analysis for the audio file at `audio`, if the worker
     /// has made one.
     ///
-    /// The error is a message fit to show the user.
+    /// # Errors
+    ///
+    /// If the audio file or an analysis that exists cannot be read. The
+    /// error is a message fit to show the user.
     pub fn load_for(audio: &Path) -> Result<Option<Self>, String> {
         let path = Self::cache_path(audio)
             .map_err(|e| format!("Could not read the audio file to find its analysis: {e}"))?;
@@ -77,6 +81,12 @@ impl Analysis {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Read an analysis from the JSON the worker writes.
+    ///
+    /// # Errors
+    ///
+    /// If the JSON is not an analysis, or is one in another version of the
+    /// format. The error is a message fit to show the user.
     pub fn from_json(json: &str) -> Result<Self, String> {
         // Read the version on its own first, so an older file is reported as
         // old rather than as missing whatever fields were added since.
@@ -125,11 +135,17 @@ impl Analysis {
     /// Where the worker puts the analysis for this audio file: a directory
     /// named after the file's SHA-256, so it follows the content rather than
     /// the name.
+    ///
+    /// # Errors
+    ///
+    /// If the audio file cannot be read, or there is no home directory to
+    /// keep a cache in.
     pub fn cache_path(audio: &Path) -> io::Result<PathBuf> {
-        let digest: String = Sha256::digest(fs::read(audio)?)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let mut digest = String::new();
+        for byte in Sha256::digest(fs::read(audio)?) {
+            // Writing to a string cannot fail.
+            let _ = write!(digest, "{byte:02x}");
+        }
 
         let cache = std::env::var_os("XDG_CACHE_HOME")
             .filter(|dir| !dir.is_empty())

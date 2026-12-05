@@ -816,7 +816,7 @@ mod tests {
         let (tail, head) = (rhythm.tail().unwrap(), rhythm.head().unwrap());
         // Both are in their drum's groove; equally hard, the tail's drum
         // keeps it.
-        assert!(at(tail, 8.5).is_played() != at(head, 8.5).is_played());
+        assert_ne!(at(tail, 8.5).is_played(), at(head, 8.5).is_played());
         assert!(at(tail, 8.0).is_played());
         assert!(at(head, 9.5).is_played());
     }

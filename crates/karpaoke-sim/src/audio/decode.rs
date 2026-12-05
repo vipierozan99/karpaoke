@@ -7,7 +7,7 @@ use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 /// A fully decoded audio file.
@@ -39,7 +39,7 @@ impl Track {
 /// The error is a message fit to show the user.
 pub fn decode(path: &Path) -> Result<Track, String> {
     let file = File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
 
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
@@ -110,8 +110,7 @@ pub fn decode(path: &Path) -> Result<Track, String> {
     };
     let name = path
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     Ok(Track {
         name,
         samples,

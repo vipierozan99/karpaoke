@@ -37,6 +37,26 @@ sha2 = "0.11"
 symphonia = { version = "0.6", features = ["aac", "isomp4", "mp3"] }
 winit = { version = "0.30", default-features = false }
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# The code moves between seconds, frames and list positions all the time,
+# and the numbers are far too small for any of these to go wrong.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+# Nearly every getter would get the attribute.
+must_use_candidate = "allow"
+# Bevy systems take their resources by value.
+needless_pass_by_value = "allow"
+# A setting is compared with the value it had to see whether it changed,
+# and the tests compare against values that floats hold exactly.
+float_cmp = "allow"
+# Flags `decoder` next to `decoded`, which are the clearest names for both.
+similar_names = "allow"
+
 # Bevy is unusably slow unoptimised; keep our own code quick to compile.
 [profile.dev]
 opt-level = 1

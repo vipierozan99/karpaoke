@@ -338,7 +338,7 @@ impl Choreographer {
         };
         // A run of fast hits is shared with the tail: the head takes the
         // first, the third and so on.
-        let hit = self.pulse(snare, time, style.head_nod_length, |index| {
+        let hit = pulse(snare, time, style.head_nod_length, |index| {
             self.place_in_run(snare, index).is_multiple_of(2)
                 && self.joins(fish, Joint::Head, &snare[index])
         });
@@ -368,31 +368,6 @@ impl Choreographer {
         place
     }
 
-    /// The hit among `hits` whose move is being held at `time`, going by
-    /// the played hits that `counts` accepts by their number: the latest
-    /// one, for `length` seconds or until the next is on its way.
-    fn pulse(
-        &self,
-        hits: &[Hit],
-        time: f32,
-        length: f32,
-        counts: impl Fn(usize) -> bool,
-    ) -> Option<Hit> {
-        let counts = |index: usize| hits[index].is_played() && counts(index);
-        let after = hits.partition_point(|hit| hit.time <= time);
-        let index = (0..after)
-            .rev()
-            .take_while(|&index| time - hits[index].time < length)
-            .find(|&index| counts(index))?;
-        let hit = hits[index];
-        // Let go early if another hit is on its way.
-        let held = (after..hits.len())
-            .take_while(|&next| hits[next].time < hit.time + length / PULSE_SHARE)
-            .find(|&next| counts(next))
-            .map_or(length, |next| (hits[next].time - hit.time) * PULSE_SHARE);
-        (time - hit.time < held).then_some(hit)
-    }
-
     fn tail(&self, fish: usize, time: f32) -> f32 {
         let style = &self.style;
         let length = style.tail_flap_length;
@@ -414,11 +389,11 @@ impl Choreographer {
         let size = |hit: Hit| if hit.accent { 1.0 } else { hit.size };
         let joins = |hit: &Hit| self.joins(fish, Joint::Tail, hit);
         let own = kick
-            .and_then(|kick| self.pulse(kick, time, length, |index| joins(&kick[index])))
+            .and_then(|kick| pulse(kick, time, length, |index| joins(&kick[index])))
             .map(size);
         // The snare hits the head is too slow for.
         let for_head = snare.and_then(|snare| {
-            self.pulse(snare, time, length, |index| {
+            pulse(snare, time, length, |index| {
                 !self.place_in_run(snare, index).is_multiple_of(2) && joins(&snare[index])
             })
             .map(size)
@@ -553,6 +528,25 @@ impl Choreographer {
             self.highlights_standout = standout;
         }
     }
+}
+
+/// The hit among `hits` whose move is being held at `time`, going by
+/// the played hits that `counts` accepts by their number: the latest
+/// one, for `length` seconds or until the next is on its way.
+fn pulse(hits: &[Hit], time: f32, length: f32, counts: impl Fn(usize) -> bool) -> Option<Hit> {
+    let counts = |index: usize| hits[index].is_played() && counts(index);
+    let after = hits.partition_point(|hit| hit.time <= time);
+    let index = (0..after)
+        .rev()
+        .take_while(|&index| time - hits[index].time < length)
+        .find(|&index| counts(index))?;
+    let hit = hits[index];
+    // Let go early if another hit is on its way.
+    let held = (after..hits.len())
+        .take_while(|&next| hits[next].time < hit.time + length / PULSE_SHARE)
+        .find(|&next| counts(next))
+        .map_or(length, |next| (hits[next].time - hit.time) * PULSE_SHARE);
+    (time - hit.time < held).then_some(hit)
 }
 
 /// Average each value with the `reach` values either side of it. The

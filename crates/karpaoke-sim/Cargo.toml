@@ -4,6 +4,9 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 default = ["dynamic_linking"]
 # Links Bevy as a shared library, so a change to our code does not link all

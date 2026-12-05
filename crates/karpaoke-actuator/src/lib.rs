@@ -49,6 +49,10 @@ pub struct Servo {
 
 impl Servo {
     /// `step` is the length of one [`Actuator::step`] call in seconds.
+    ///
+    /// # Panics
+    ///
+    /// If `step` is not positive.
     pub fn new(params: ServoParams, step: f32) -> Self {
         assert!(step > 0.0, "step must be positive");
         Self {

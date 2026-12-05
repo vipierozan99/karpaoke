@@ -162,11 +162,12 @@ def main() -> None:
     duration = mix.shape[0] / rate
 
     started = time.monotonic()
-    stems = load_stems(out.parent, len(mix)) if args.stems else None
-    if stems is None:
+    kept = load_stems(out.parent, len(mix)) if args.stems else None
+    if kept is None:
         stems = separate(mix, rate)
         report(f"Separated {duration:.0f} s of audio in {elapsed(started)} s.")
     else:
+        stems = kept
         report("Starting from the stems kept by an earlier run.")
 
     started = time.monotonic()
@@ -208,7 +209,10 @@ def main() -> None:
     report(f"Wrote {out}")
 
     if args.stems:
-        for name, stem in (stems | voices).items():
+        # Stems read back from disk are left as they are: writing them again
+        # would round them a second time.
+        to_keep = voices if kept is not None else stems | voices
+        for name, stem in to_keep.items():
             path = out.parent / f"{name}.wav"
             write_wav(path, stem, rate)
             report(f"Wrote {path}")
@@ -273,7 +277,7 @@ def separate(mix: np.ndarray, rate: int) -> dict[str, np.ndarray]:
         with torch.no_grad():
             separated = apply_model(model, scaled, device="cpu", progress=True)[0]
         separated = separated * std + mean
-        for name, stem in zip(model.sources, separated):
+        for name, stem in zip(model.sources, separated, strict=True):
             if name in wanted:
                 stems[name] = stem.T.contiguous().numpy()
     return stems
@@ -345,11 +349,7 @@ def voice_parts(voices: dict[str, np.ndarray], mix: np.ndarray, rate: int) -> di
     """
     lead, backing = (loudness_share(voices[name], mix) for name in ("lead", "backing"))
     if lead <= 0 or backing / lead < MIN_BACKING_RATIO:
-        absent = {"level": [], "spans": [], "events": []}
-        return {
-            "lead": {"presence": 0.0, **absent},
-            "backing": {"presence": 0.0, **absent},
-        }
+        return {"lead": absent_part(0.0), "backing": absent_part(0.0)}
     return {name: describe(voice, mix, rate) for name, voice in voices.items()}
 
 
@@ -370,7 +370,7 @@ def describe(stem: np.ndarray, mix: np.ndarray, rate: int) -> dict:
     if presence < MIN_PRESENCE:
         # Not in the song. What the stem holds is separation noise, and
         # describing it would invent events.
-        return {"presence": round(presence, 3), "level": [], "spans": [], "events": []}
+        return absent_part(presence)
 
     part_level = level(stem, rate)
     events = find_events(onset_curve(spectrogram(stem)), part_level)
@@ -380,6 +380,11 @@ def describe(stem: np.ndarray, mix: np.ndarray, rate: int) -> dict:
         "spans": [[round(a, 2), round(b, 2)] for a, b in spans(part_level)],
         "events": events_json(events),
     }
+
+
+def absent_part(presence: float) -> dict:
+    """A part that is not in the song, however faintly its stem sounds."""
+    return {"presence": round(presence, 3), "level": [], "spans": [], "events": []}
 
 
 def drum_parts(drums: np.ndarray, whole: dict, rate: int) -> dict[str, dict]:
@@ -395,7 +400,7 @@ def drum_parts(drums: np.ndarray, whole: dict, rate: int) -> dict[str, dict]:
     if events:
         spec = spectrogram(drums)
         bin_hz = rate / FFT_SIZE
-        frames = [int(round(event.time * ENVELOPE_RATE)) for event in events]
+        frames = [round(event.time * ENVELOPE_RATE) for event in events]
         rises = {}
         for name, (low, high) in DRUM_BANDS.items():
             band = spec[:, int(low / bin_hz) : int(high / bin_hz) + 1].astype(np.float64)
@@ -420,7 +425,7 @@ def drum_parts(drums: np.ndarray, whole: dict, rate: int) -> dict[str, dict]:
                 continue
             # Energy to loudness, so a hit half as loud is half as strong.
             strengths = np.sqrt(np.minimum(rise / reference, 1.0))
-            for event, strength, is_clear in zip(events, strengths, clear):
+            for event, strength, is_clear in zip(events, strengths, clear, strict=True):
                 if is_clear and strength >= DRUM_HIT_THRESHOLD:
                     by_band[name].append(Event(event.time, float(strength), 0.0))
 
@@ -548,16 +553,14 @@ def find_events(curve: np.ndarray, part_level: np.ndarray | None) -> list[Event]
     found: list[int] = []
     for i in range(len(curve)):
         window = curve[max(0, i - spacing) : i + spacing + 1]
-        if curve[i] == window.max() and curve[i] > recent[i] + EVENT_THRESHOLD:
-            if not found or i - found[-1] >= spacing:
-                found.append(i)
+        stands_out = curve[i] == window.max() and curve[i] > recent[i] + EVENT_THRESHOLD
+        if stands_out and (not found or i - found[-1] >= spacing):
+            found.append(i)
     if not found:
         return []
 
     sharpest = np.percentile(curve[found], REFERENCE_PERCENTILE)
-    events = [
-        Event(i / ENVELOPE_RATE, float(min(curve[i] / sharpest, 1.0)), 0.0) for i in found
-    ]
+    events = [Event(i / ENVELOPE_RATE, float(min(curve[i] / sharpest, 1.0)), 0.0) for i in found]
     return score(events, part_level)
 
 
@@ -611,7 +614,8 @@ def read_wav(path: Path) -> np.ndarray:
 
 
 def write_wav(path: Path, stem: np.ndarray, rate: int) -> None:
-    pcm = (np.clip(stem, -1.0, 1.0) * 32767).astype("<i2")
+    # The same scale `read_wav` divides by, so a stem comes back as it went.
+    pcm = np.clip(np.round(stem * 32768), -32768, 32767).astype("<i2")
     with wave.open(str(path), "wb") as out:
         out.setnchannels(stem.shape[1])
         out.setsampwidth(2)
