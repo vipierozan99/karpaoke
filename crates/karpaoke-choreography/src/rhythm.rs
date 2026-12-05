@@ -173,6 +173,11 @@ impl Rhythm {
         if let Some(last) = phrase_ends.last_mut() {
             *last = true;
         }
+        // A fill is played over a groove that is already going. In a bar the
+        // drums come into from a rest, a soft hit is not one.
+        for bar in 0..phrase_ends.len() {
+            phrase_ends[bar] &= bar > 0 && active[bar - 1];
+        }
 
         let mut drums: Vec<(&'static str, Vec<Hit>)> = parts
             .iter()
