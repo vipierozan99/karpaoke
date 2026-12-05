@@ -525,11 +525,14 @@ fn clear_partials(cache: &Path) {
 /// journal adds its own.
 fn start_logging(level: &str) {
     let ours = env!("CARGO_CRATE_NAME");
+    // The tray's D-Bus connection warns about the bus going away under it
+    // when the daemon stops, which is nothing to worry about.
+    let others = "warn,zbus=error";
     let chosen = EnvFilter::try_from_env("RUST_LOG")
-        .or_else(|_| EnvFilter::try_new(format!("warn,{ours}={level}")));
+        .or_else(|_| EnvFilter::try_new(format!("{others},{ours}={level}")));
     let known = chosen.is_ok();
     let logger = tracing_subscriber::fmt()
-        .with_env_filter(chosen.unwrap_or_else(|_| EnvFilter::new(format!("warn,{ours}=info"))))
+        .with_env_filter(chosen.unwrap_or_else(|_| EnvFilter::new(format!("{others},{ours}=info"))))
         .with_target(false)
         .with_writer(std::io::stderr);
     if std::io::stderr().is_terminal() {

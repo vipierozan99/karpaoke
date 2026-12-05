@@ -1,4 +1,5 @@
-# The karpaoke daemon as a systemd user service, started at login. Installed
+# The karpaoke daemon as a systemd user service, started from its launcher
+# (karpaoke-daemon.desktop) or by hand, not at login. Installed
 # by install.sh next to this file, which fills in @REPO@.
 [Unit]
 Description=Karpaoke: follows the media player and runs the singing fish

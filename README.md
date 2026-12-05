@@ -177,15 +177,19 @@ Settings live in `~/.config/karpaoke/daemon.toml`; see
 [`daemon.example.toml`](crates/karpaoke-daemon/daemon.example.toml). Run it with
 `RUST_LOG=debug` to see more of what it is doing.
 
-To keep it running in the background, install it as a systemd user service
-that starts at login. Run the same script again after changing the daemon to
-rebuild and restart it:
+To run it in the background, install it as a systemd user service, with a
+**Karpaoke Daemon** launcher in the app menu that starts it. It does not start
+at login; stop it from its tray icon. Run the same script again after changing
+the daemon to rebuild it, which restarts it if it is running:
 
 ```sh
-crates/karpaoke-daemon/systemd/install.sh              # build, install, start
+crates/karpaoke-daemon/systemd/install.sh              # build and install
+systemctl --user start karpaoke-daemon                 # or use the launcher
 journalctl --user -u karpaoke-daemon -f                # its log
 crates/karpaoke-daemon/systemd/install.sh --uninstall  # stop and remove it
 ```
+
+To have it start at login after all: `systemctl --user enable karpaoke-daemon`.
 
 The installed daemon runs the worker from this checkout, so keep the checkout
 where it is or set `worker` under `[analysis]` in the settings. Only one daemon

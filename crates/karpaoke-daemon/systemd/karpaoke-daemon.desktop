@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Karpaoke Daemon
+Comment=Follow the media player and make the fish sing
+# Starts the systemd user service, so the log goes to the journal. Starting
+# it while it runs does nothing; stop it from its tray icon.
+Exec=systemctl --user start karpaoke-daemon.service
+Icon=karpaoke
+Categories=AudioVideo;Audio;
+Keywords=fish;karaoke;daemon;
+StartupNotify=false
