@@ -154,14 +154,21 @@ the player's own stream with `pw-record` to
 analyse it in the background, at the lowest CPU priority, into
 `analysis.json` next to it.
 
-On later listens it follows the song by its sound: it matches the last few
-seconds of the player's stream against the recording to find the position to
-about a hundredth of a second. Start the simulator with `--follow`, or tick
-**Follow the media player** in its audio panel, and the fish perform the song
-playing in the media player:
+On later listens it runs the show. It follows the song by its sound,
+matching the last few seconds of the player's stream against the recording to
+find the position to about a hundredth of a second, works out what every fish
+does, and sends the joint targets a fraction of a second ahead to whoever
+connects to its socket, `$XDG_RUNTIME_DIR/karpaoke/daemon.sock`.
+
+The simulator is one such client. Start it with `--follow`, or tick **Follow
+the media player** in its audio panel, and the fish perform the song playing
+in the media player. The number of fish, the cast and the style set in its
+panels go to the daemon, which keeps the number of fish and the style for next
+time in `~/.local/state/karpaoke/show.json`.
 
 ```sh
 cargo run -p karpaoke-sim -- --follow
+cargo run -p karpaoke-daemon -- status   # print what the daemon sends
 ```
 
 Settings live in `~/.config/karpaoke/daemon.toml`; see

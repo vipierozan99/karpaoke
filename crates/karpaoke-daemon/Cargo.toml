@@ -8,6 +8,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+karpaoke-choreography.workspace = true
+karpaoke-core.workspace = true
+karpaoke-link.workspace = true
 hound.workspace = true
 rustfft.workspace = true
 rustix.workspace = true

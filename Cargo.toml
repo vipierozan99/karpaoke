@@ -11,6 +11,7 @@ publish = false
 karpaoke-core = { path = "crates/karpaoke-core" }
 karpaoke-actuator = { path = "crates/karpaoke-actuator" }
 karpaoke-choreography = { path = "crates/karpaoke-choreography" }
+karpaoke-link = { path = "crates/karpaoke-link" }
 # Bevy's defaults minus audio and gamepads, which need the ALSA and libudev
 # system packages. The simulator will play audio through cpal instead.
 bevy = { version = "0.20", default-features = false, features = [
@@ -31,10 +32,12 @@ egui_plot = "0.37"
 # The window icon: decoded from PNG and handed to winit, which Bevy drives.
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.18"
-# Sends the recorder the signal that makes it finish its file.
+# Reading the recordings, and finding a song by its sound.
 hound = "3"
 rustfft = "6"
-rustix = { version = "1", features = ["process"] }
+# Sends the recorder the signal that makes it finish its file, and reads
+# the clock the daemon and the simulator share.
+rustix = { version = "1", features = ["process", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

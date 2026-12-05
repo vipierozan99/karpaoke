@@ -76,9 +76,30 @@ stream and finds the position by matching the last four seconds against the
 recording: spectral flux in 24 bands, every 10 ms, searched within 3 s of
 where the player says it is. The samples are timed by counting them from
 the earliest arrivals, so a busy machine handing them over late does not
-move the clock. It writes the song and its position to
-`$XDG_RUNTIME_DIR/karpaoke/playing.json`, which the simulator follows with
-`--follow`. Its settings are a TOML file, `~/.config/karpaoke/daemon.toml`.
+move the clock. Its settings are a TOML file,
+`~/.config/karpaoke/daemon.toml`.
+
+The daemon owns the show: the song, the number of fish, the cast and the
+style, and the choreographer that turns them into joint targets. Clients
+connect to its Unix socket, `$XDG_RUNTIME_DIR/karpaoke/daemon.sock`, and the
+two sides write one JSON value per line (`crates/karpaoke-link`):
+
+```
+daemon → client  {"show": {song, fish_count, cast, style}}   on connecting, and on change
+                 {"frames": {from, step, position, playing, by_sound,
+                             poses: 20 steps × fish × [mouth, head, tail]}}   every 50 ms
+client → daemon  {"lead": [m, h, t]}  {"style": …}  {"cast": […]}  {"fish_count": n}
+```
+
+Each batch of frames covers the next 200 ms, every step stamped with when to
+apply it on the monotonic clock the whole machine shares. A client applies
+each one on time, so a late batch, on either side, changes nothing. Each
+client says how early its motors must be told (its lead), and gets targets
+computed that much ahead. A client that cannot take a batch within 20 ms is
+dropped. The simulator is one client, a model of the servos; it also keeps
+a choreographer of its own, in step with the daemon's cast and style, only
+to draw the timeline. `karpaoke-daemon status` is another, which prints what
+it gets. Real servos will be the next.
 
 An idea, not built: a flat latency per output device in the settings. The
 match is made against the stream as the player sends it, so it cannot see the
@@ -97,8 +118,9 @@ analysis has to run live. There it is the main tuning knob.
 
 ### Output abstraction
 
-The daemon emits one stream of timestamped joint targets (mouth, head, tail).
-The stream goes to either the on-screen simulator or a serial port. Nothing
+The daemon emits one stream of timestamped joint targets (mouth, head, tail)
+to every client of its socket. Today the clients are the simulator and the
+status command; a serial port for real servos will be one more. Nothing
 upstream knows which. Adding hardware later means writing one new output.
 
 ## Languages

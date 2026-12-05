@@ -33,6 +33,8 @@ pub struct Place {
 /// A song being followed by its sound.
 pub struct Performance {
     name: String,
+    /// The song.
+    pub track: Track,
     /// Where the song's recording and analysis are.
     pub directory: PathBuf,
     tap: Tap,
@@ -73,6 +75,7 @@ impl Performance {
             .unwrap_or(0.0) as f32;
         Ok(Self {
             name,
+            track: track.clone(),
             directory: directory.to_owned(),
             tap: Tap::start(player)?,
             locator: Locator::new(reference),

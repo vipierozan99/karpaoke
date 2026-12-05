@@ -1,0 +1,15 @@
+[package]
+name = "karpaoke-link"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+karpaoke-choreography.workspace = true
+karpaoke-core.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true

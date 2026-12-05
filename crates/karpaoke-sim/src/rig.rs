@@ -8,6 +8,7 @@ use karpaoke_actuator::{Actuator, Servo, ServoParams};
 use karpaoke_core::Joint;
 
 use crate::audio::panel::AudioPanel;
+use crate::link::Link;
 
 /// The most fish the simulator shows.
 pub const MAX_FISH: usize = 6;
@@ -136,7 +137,7 @@ impl Default for Rig {
 impl Rig {
     /// How far ahead of the music to command a joint so that it arrives on
     /// time: its dead time, plus half of a full swing.
-    fn lead(&self, joint: Joint) -> f32 {
+    pub fn lead(&self, joint: Joint) -> f32 {
         let servo = &self.servo[joint.index()];
         servo.delay + servo.travel_time / 2.0
     }
@@ -161,6 +162,7 @@ impl Rig {
 pub fn step_actuators(
     mut rig: ResMut<Rig>,
     mut audio: ResMut<AudioPanel>,
+    link: Res<Link>,
     time: Res<Time>,
     mut backlog: Local<f32>,
 ) {
@@ -171,12 +173,23 @@ pub fn step_actuators(
     let rig = &mut *rig;
     rig.sync();
 
+    // Following the media player, the daemon decides what the fish do and
+    // has already put each target early by the motors' lead.
+    let scheduled = rig.follow_song
+        && link.drives()
+        && audio
+            .song
+            .as_ref()
+            .is_some_and(|song| song.followed.is_some());
+    let now = karpaoke_link::monotonic_secs();
+
     // The song's clock and its choreography, if the fish are following one.
     let mut song = audio.song.as_mut().and_then(|song| {
         let choreographer = song.choreographer.as_mut()?;
         // The cast follows the number of fish even while they are driven by
-        // hand, so the panel always shows roles for the fish on screen.
-        if choreographer.fish_count() != rig.fish_count {
+        // hand, so the panel always shows roles for the fish on screen. The
+        // daemon casts the songs it follows.
+        if choreographer.fish_count() != rig.fish_count && song.followed.is_none() {
             choreographer.cast_automatically(rig.fish_count);
         }
         let advancing = song.player.is_playing();
@@ -201,8 +214,16 @@ pub fn step_actuators(
                 manual.target
             };
 
+            let poses = if scheduled {
+                link.schedule.poses_at(now - f64::from(ago))
+            } else {
+                None
+            };
             for (index, fish) in rig.fish.iter_mut().enumerate() {
                 let target = match &mut song {
+                    _ if scheduled => poses
+                        .and_then(|poses| poses.get(index))
+                        .map_or(0.0, |pose| pose[joint.index()]),
                     Some((heard, advancing, choreographer)) => {
                         // While paused the song's clock stands still, so every
                         // step aims at the same moment and the fish settle

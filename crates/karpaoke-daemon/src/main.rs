@@ -1,27 +1,34 @@
 //! Follows the media player and records each song the first time it is
 //! heard from start to end, so the worker can analyse it and the fish can
-//! perform it from the second time on.
+//! perform it from the second time on. It owns the show: on a later listen
+//! it finds the place in the song by its sound, works out what every fish
+//! should do, and sends that to whoever connects to its socket.
 //!
 //! Usage: `karpaoke-daemon [--config FILE]`. Without `--config` the settings
 //! come from `~/.config/karpaoke/daemon.toml`, or are the defaults if there
 //! is no such file. `RUST_LOG=debug` makes it say more.
+//!
+//! `karpaoke-daemon status` connects to the running daemon and prints what
+//! it sends.
 
 mod analyse;
-mod announce;
 mod config;
 mod listen;
 mod locate;
 mod mpris;
 mod perform;
 mod record;
+mod server;
 mod sound;
+mod stage;
+mod status;
 
 use std::fs;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,12 +38,12 @@ use tracing_subscriber::fmt::time::ChronoLocal;
 use zbus::Connection;
 
 use analyse::Analyser;
-use announce::Announcer;
 use config::Config;
 use listen::{Event, Listener, Seen, Track};
 use mpris::Player;
 use perform::Performance;
 use record::Recorder;
+use stage::Stage;
 
 /// How long to wait before looking again for a player that is not running.
 const PLAYER_RETRY: Duration = Duration::from_secs(2);
@@ -62,9 +69,10 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let mut arguments = std::env::args().skip(1);
     let config = match (arguments.next().as_deref(), arguments.next()) {
+        (Some("status"), None) => return status::run(),
         (None, _) => Config::load(None),
         (Some("--config"), Some(path)) => Config::load(Some(Path::new(&path))),
-        _ => Err("Usage: karpaoke-daemon [--config FILE]".into()),
+        _ => Err("Usage: karpaoke-daemon [--config FILE] | karpaoke-daemon status".into()),
     };
     // Before anything else, so that what is wrong with the settings can be
     // said the same way as everything after it.
@@ -94,7 +102,14 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Could not listen for signal {signal}: {e}"))?;
     }
 
+    let socket = karpaoke_link::socket_path();
+    let stage = Arc::new(Mutex::new(Stage::new(stage::usual_saved_path())));
+    server::start(&socket, Arc::clone(&stage), Arc::clone(&stop))?;
+
     let started = Instant::now();
+    // Where the daemon's own clock starts on the clock it shares with its
+    // clients.
+    let clock_base = karpaoke_link::monotonic_secs() - started.elapsed().as_secs_f64();
     let mut waiting_said = false;
     while !stop.load(Ordering::Relaxed) {
         let found = Player::find(&connection, &config.player)
@@ -114,6 +129,8 @@ fn run() -> Result<(), String> {
             cache: &cache,
             analyser: analyser.as_ref(),
             started,
+            clock_base,
+            stage: &stage,
             stop: &stop,
         };
         if follow(&now) {
@@ -124,7 +141,7 @@ fn run() -> Result<(), String> {
     if let Some(analyser) = analyser {
         analyser.stop();
     }
-    Announcer::new().withdraw();
+    server::close(&socket);
     info!("Stopped.");
     Ok(())
 }
@@ -146,6 +163,9 @@ struct Following<'a> {
     analyser: Option<&'a Analyser>,
     /// The start of the clock reports are timed on.
     started: Instant,
+    /// `started` on the clock shared with clients.
+    clock_base: f64,
+    stage: &'a Mutex<Stage>,
     stop: &'a AtomicBool,
 }
 
@@ -158,6 +178,8 @@ fn follow(now: &Following) -> bool {
         cache,
         analyser,
         started,
+        clock_base,
+        stage,
         stop,
     } = *now;
     let mut listener = Listener::new(config.recording);
@@ -167,7 +189,6 @@ fn follow(now: &Following) -> bool {
     // The analysed song being followed by its sound, by id; None beside the
     // id if it could not be.
     let mut performing: Option<(String, Option<Performance>)> = None;
-    let mut announcer = Announcer::new();
     let mut gone = false;
     while !stop.load(Ordering::Relaxed) {
         let Ok(report) = player.report() else {
@@ -222,21 +243,54 @@ fn follow(now: &Following) -> bool {
         let performance = performing
             .as_ref()
             .and_then(|(_, performance)| performance.as_ref());
-        announcer.announce(
-            seen.at,
-            performance.map(|performance| performance.directory.as_path()),
-            seen.playing,
-            performance.map(|performance| performance.place(&seen)),
-        );
+        stage_it(stage, performance, &seen, clock_base);
         nap(poll, stop);
     }
-    announcer.withdraw();
+    stage_it(stage, None, &seen_nothing(), clock_base);
     // A song was still playing: its listen is not whole.
     if let Some((recorder, _)) = recorder {
         info!("Dropped the recording in progress.");
         discard(recorder);
     }
     gone
+}
+
+/// Put the song being performed, if any, on the stage, at its place.
+fn stage_it(stage: &Mutex<Stage>, performance: Option<&Performance>, seen: &Seen, clock_base: f64) {
+    let mut stage = stage.lock().unwrap_or_else(PoisonError::into_inner);
+    let wanted = performance.map(|performance| performance.directory.as_path());
+    if stage.song().map(|song| song.directory.as_path()) != wanted {
+        let song = performance.and_then(|performance| {
+            let track = &performance.track;
+            stage::load_song(&performance.directory, &track.title, &track.artist)
+                .inspect_err(|message| warn!("Cannot perform it: {message}"))
+                .ok()
+        });
+        if let Some((song, _)) = &song {
+            info!("{} - {}: on stage.", song.artist, song.title);
+        }
+        stage.set_song(song);
+    }
+    stage.set_place(performance.map(|performance| {
+        let place = performance.place(seen);
+        stage::Place {
+            position: place.position,
+            at: clock_base + place.at,
+            playing: seen.playing,
+            by_sound: place.by_sound,
+        }
+    }));
+}
+
+/// A report of nothing playing.
+fn seen_nothing() -> Seen {
+    Seen {
+        at: 0.0,
+        slack: 0.0,
+        track: None,
+        playing: false,
+        position: 0.0,
+    }
 }
 
 /// Follow the song in `seen` by its sound, if it has been analysed.

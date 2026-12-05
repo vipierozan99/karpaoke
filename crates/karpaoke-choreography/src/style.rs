@@ -1,8 +1,13 @@
 //! The settings that shape the movement.
 
+use serde::{Deserialize, Serialize};
+
 /// The numbers that shape the movement. All times are in seconds, all
 /// positions are fractions of a joint's travel.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// A setting missing from a saved style keeps its default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Style {
     /// Voice level at which the mouth starts to open. Below it, the mouth is
     /// shut.

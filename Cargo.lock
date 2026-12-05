@@ -3462,6 +3462,9 @@ name = "karpaoke-daemon"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "karpaoke-choreography",
+ "karpaoke-core",
+ "karpaoke-link",
  "rustfft",
  "rustix 1.1.6",
  "serde",
@@ -3471,6 +3474,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zbus",
+]
+
+[[package]]
+name = "karpaoke-link"
+version = "0.1.0"
+dependencies = [
+ "karpaoke-choreography",
+ "karpaoke-core",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3485,8 +3499,8 @@ dependencies = [
  "karpaoke-actuator",
  "karpaoke-choreography",
  "karpaoke-core",
+ "karpaoke-link",
  "rfd",
- "serde",
  "serde_json",
  "symphonia",
  "winit",

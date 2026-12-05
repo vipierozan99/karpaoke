@@ -1,5 +1,7 @@
 //! Deciding which fish sings which voice of the song.
 
+use serde::{Deserialize, Serialize};
+
 use crate::analysis::Analysis;
 
 /// The voice parts a lead singer takes, in order of preference. "vocals" is
@@ -19,7 +21,7 @@ pub fn is_lead_voice(part: &str) -> bool {
 }
 
 /// What one fish does in the song.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Role {
     /// The voices the fish sings, in order of preference. At any moment it
     /// sings the first one that is playing, and dances if none is. A fish

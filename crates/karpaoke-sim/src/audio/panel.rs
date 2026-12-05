@@ -13,6 +13,7 @@ use karpaoke_choreography::{Analysis, Choreographer};
 
 use super::decode::decode;
 use super::playback::Player;
+use crate::link::Link;
 
 /// File extensions offered in the file dialog. Other files can still be
 /// picked; the decoder goes by content.
@@ -197,7 +198,7 @@ pub fn open_from_args(mut panel: ResMut<AudioPanel>) {
     }
 }
 
-pub fn draw(mut contexts: EguiContexts, mut panel: ResMut<AudioPanel>) -> Result {
+pub fn draw(mut contexts: EguiContexts, mut panel: ResMut<AudioPanel>, link: Res<Link>) -> Result {
     panel.poll_loading();
     let panel = &mut *panel;
 
@@ -207,9 +208,12 @@ pub fn draw(mut contexts: EguiContexts, mut panel: ResMut<AudioPanel>) -> Result
         .show(contexts.ctx_mut()?, |ui| {
             ui.checkbox(&mut panel.follow, "Follow the media player")
                 .on_hover_text(
-                    "Follow the song playing in the media player, through karpaoke-daemon, \
-                     once the daemon has recorded and analysed it.",
+                    "Let karpaoke-daemon run the show for the song playing in the media \
+                     player, once it has recorded and analysed it.",
                 );
+            if panel.follow {
+                ui.weak(link_status(&link));
+            }
             if let Some(song) = &panel.song {
                 ui.add_enabled_ui(!song.player.is_following(), |ui| {
                     draw_player(ui, &song.player, &mut panel.scrub);
@@ -290,6 +294,24 @@ fn draw_analysis(ui: &mut egui::Ui, song: &Song) {
         song.path.display()
     );
     ui.add(egui::Label::new(egui::RichText::new(command).monospace()).selectable(true));
+}
+
+/// How the connection to the daemon is, in a few words.
+fn link_status(link: &Link) -> String {
+    let Some(show) = link.show().filter(|_| link.is_connected()) else {
+        return "Waiting for karpaoke-daemon…".into();
+    };
+    match &show.song {
+        None => "Connected. No analysed song is playing.".into(),
+        Some(song) => {
+            let by = if link.schedule.by_sound() {
+                "by its sound"
+            } else {
+                "by the player"
+            };
+            format!("{} - {}, followed {by}.", song.artist, song.title)
+        }
+    }
 }
 
 /// Seconds as minutes and seconds, like `3:07`.

@@ -9,6 +9,7 @@ mod audio;
 mod camera;
 mod fish;
 mod icon;
+mod link;
 mod panel;
 mod rig;
 mod timeline;
@@ -32,6 +33,7 @@ fn main() {
         .init_resource::<rig::Rig>()
         .init_resource::<camera::SceneArea>()
         .init_resource::<audio::panel::AudioPanel>()
+        .init_resource::<link::Link>()
         .add_systems(
             Startup,
             (
@@ -43,8 +45,13 @@ fn main() {
         .add_systems(
             Update,
             (
-                (rig::step_actuators, fish::sync_fish, fish::pose_joints).chain(),
-                audio::follow::follow,
+                (
+                    link::exchange,
+                    rig::step_actuators,
+                    fish::sync_fish,
+                    fish::pose_joints,
+                )
+                    .chain(),
                 camera::orbit,
                 camera::fit_scene,
                 icon::set,
@@ -52,7 +59,13 @@ fn main() {
         )
         .add_systems(
             EguiPrimaryContextPass,
-            (timeline::draw, panel::draw, audio::panel::draw).chain(),
+            (
+                timeline::draw,
+                panel::draw,
+                audio::panel::draw,
+                link::send_changes,
+            )
+                .chain(),
         )
         .run();
 }
