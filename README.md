@@ -261,7 +261,9 @@ Next:
   most for Bluetooth), and for the display's, with a click track and a flash.
 - **Pushed song ID:** let a client tell the daemon what is playing.
 - **Lyrics:** mouth shapes from aligned phonemes.
-- **Hardware:** serial output to servos in a real fish.
+- **Hardware:** a real fish. The firmware owns the motors and reports each
+  joint's limits (top speed, acceleration, delay), and the daemon fits the
+  choreography to them and sends it over USB serial. See `PLAN.md`.
 
 A song's first listen is not performed, by choice: that would need a delay in
 the audio path.
