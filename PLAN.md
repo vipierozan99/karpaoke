@@ -251,6 +251,30 @@ time. Crystal drift, a few ms a minute, is taken up by the pings.
   [watchdog] [stall and current check] [heat budget per joint]
 ```
 
+**What the choreography asks of a joint** (measured with
+`cargo run --release -p karpaoke-choreography --example demands`, over 11
+songs, 36 minutes, three fish; positions are fractions of a joint's travel):
+
+| | Mouth | Head | Tail |
+|---|---|---|---|
+| Moves a minute, per fish | 50–160 | 7–70 | 120–190 |
+| Window before the target turns back, p50 / p1 | 210 / 80 ms | 690 / 80 ms | 190 / 70 ms |
+| Speed needed, p90 / p99 (travels/s) | 3.7 / 5.6 | 2.2 / 7.5 | 4.5 / 9.4 |
+| Longest hold past half travel, median / worst | 1.4 / 3.1 s | 18 / 150 s | 0.2 / 0.3 s |
+
+- A joint with a top speed of about 6.7 travels/s (the default servo) and
+  200 travels/s² makes 97–100% of every move. At 100 travels/s² the tail
+  makes 97% but reaches each flap about 80 ms late; that is what the
+  daemon's early start has to cover. Below 4 travels/s the tail loses more
+  than a tenth of every move.
+- **The head is held out for tens of seconds**, and in one song for 150 s
+  (a fish singing nearly throughout). A DC motor held against its spring
+  that long needs either a mechanism that holds without power or a
+  `max_hold` the choreographer respects. This decides option C.
+- **Head and tail move together:** 54% of tail moves come while the head is
+  out (73% with one fish). The Billy Bass models with one motor for both
+  are ruled out unless the choreography gives that up.
+
 **Protocol changes:**
 
 - Socket (`karpaoke-link`): `Command::Lead` becomes `Command::Rig {fish,
