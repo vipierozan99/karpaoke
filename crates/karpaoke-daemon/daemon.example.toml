@@ -25,3 +25,11 @@ seek_secs = 1.5
 # sound is taken to have stopped for a while. A busy machine makes the player
 # report late without losing any sound.
 stall_secs = 3.0
+
+[analysis]
+# Analyse each recording once it is kept, and at the start any kept before
+# that have no analysis yet. The worker runs at the lowest CPU priority.
+enabled = true
+# The worker's project directory. Leave empty for the worker in the checkout
+# the daemon was built from.
+worker = ""

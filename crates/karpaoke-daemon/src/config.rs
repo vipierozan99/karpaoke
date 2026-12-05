@@ -20,6 +20,7 @@ pub struct Config {
     /// `trace`. The `RUST_LOG` environment variable overrides it.
     pub log_level: String,
     pub recording: Recording,
+    pub analysis: Analysis,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -39,6 +40,26 @@ pub struct Recording {
     pub stall_secs: f32,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Analysis {
+    /// Analyse each recording once it is kept, and at the start any kept
+    /// before that have no analysis yet.
+    pub enabled: bool,
+    /// The worker's project directory. Empty means the worker in the
+    /// checkout the daemon was built from.
+    pub worker: String,
+}
+
+impl Default for Analysis {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            worker: String::new(),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -46,6 +67,7 @@ impl Default for Config {
             poll_secs: 0.1,
             log_level: "info".into(),
             recording: Recording::default(),
+            analysis: Analysis::default(),
         }
     }
 }

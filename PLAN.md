@@ -68,8 +68,11 @@ the analysis. That match also absorbs any offset between the recording and
 the player's idea of position.
 
 Built so far: the daemon follows the player, judges whether a listen was whole
-(no pause, seek or skip) and keeps the recording if so. Its settings are a
-TOML file, `~/.config/karpaoke/daemon.toml`.
+(no pause, seek or skip) and keeps the recording if so, then has the worker
+analyse it in the background at the lowest CPU priority. A busy machine makes
+the player report late; the daemon allows for slow answers and only counts
+lag as lost sound once it lasts. Its settings are a TOML file,
+`~/.config/karpaoke/daemon.toml`.
 
 An idea, not built: a flat latency per output device in the settings. The
 match is made against the stream as the player sends it, so it cannot see the
@@ -358,9 +361,9 @@ the daemon.
    judge the separation and the casting by ear on more songs, especially one
    with a real choir, and several lead singers taking turns.
 8. **Second listen (started):** the daemon follows the player and records a
-   song the first time it is heard whole. Still to do: run the worker on the
-   recording and cache it by song ID, match the audio to find the exact
-   position, and have the simulator take its joint targets from the daemon.
+   song the first time it is heard whole, and the worker analyses it, cached
+   by song ID. Still to do: match the audio to find the exact position, and
+   have the simulator take its joint targets from the daemon.
 9. **Pushed song ID:** a control socket for clients that already know what
    is playing.
 10. **Live analysis:** a virtual sink with a delay buffer and a lighter

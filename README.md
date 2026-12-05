@@ -150,9 +150,10 @@ cargo run -p karpaoke-daemon
 The daemon watches a media player (Spotify by default) over MPRIS. The first
 time a song plays from start to end without a pause, seek or skip, it records
 the player's own stream with `pw-record` to
-`~/.cache/karpaoke/tracks/<track id>/recording.wav`. Nothing uses the
-recording yet; analysing it and performing the song on later listens are the
-next steps. Settings live in `~/.config/karpaoke/daemon.toml`; see
+`~/.cache/karpaoke/tracks/<track id>/recording.wav`, then has the worker
+analyse it in the background, at the lowest CPU priority, into
+`analysis.json` next to it. Performing the song on later listens is the next
+step. Settings live in `~/.config/karpaoke/daemon.toml`; see
 [`daemon.example.toml`](crates/karpaoke-daemon/daemon.example.toml). Run it with
 `RUST_LOG=debug` to see more of what it is doing.
 

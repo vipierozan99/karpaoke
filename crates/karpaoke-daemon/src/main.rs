@@ -6,6 +6,7 @@
 //! come from `~/.config/karpaoke/daemon.toml`, or are the defaults if there
 //! is no such file. `RUST_LOG=debug` makes it say more.
 
+mod analyse;
 mod config;
 mod listen;
 mod mpris;
@@ -15,6 +16,8 @@ use std::fs;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +26,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::time::ChronoLocal;
 use zbus::Connection;
 
+use analyse::Analyser;
 use config::Config;
 use listen::{Event, Listener, Seen, Track};
 use mpris::Player;
@@ -33,6 +37,9 @@ const PLAYER_RETRY: Duration = Duration::from_secs(2);
 /// The name a recording has while it is still being made.
 const PARTIAL_NAME: &str = "recording.partial.wav";
 const RECORDING_NAME: &str = "recording.wav";
+const ANALYSIS_NAME: &str = "analysis.json";
+/// The name an analysis has while the worker is still writing it.
+const PARTIAL_ANALYSIS_NAME: &str = "analysis.partial.json";
 /// An answer from the player that took longer than this is worth a remark.
 const SLOW_ANSWER: Duration = Duration::from_millis(100);
 
@@ -61,10 +68,29 @@ fn run() -> Result<(), String> {
     let connection = zbus::block_on(Connection::session())
         .map_err(|e| format!("Could not reach the session bus: {e}"))?;
     clear_partials(&cache);
+    let analyser = config.analysis.enabled.then(|| {
+        let analyser = Analyser::start(&config.analysis.worker);
+        let waiting = analyse::unanalysed(&cache);
+        if !waiting.is_empty() {
+            info!("Recordings waiting to be analysed: {}.", waiting.len());
+        }
+        for directory in waiting {
+            analyser.queue(directory);
+        }
+        analyser
+    });
+
+    // Asked to stop, by Ctrl-C or by the service manager: finish off the
+    // recording and the worker rather than leave them running.
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))
+            .map_err(|e| format!("Could not listen for signal {signal}: {e}"))?;
+    }
 
     let started = Instant::now();
     let mut waiting_said = false;
-    loop {
+    while !stop.load(Ordering::Relaxed) {
         let found = Player::find(&connection, &config.player)
             .map_err(|e| format!("Could not list the players on the session bus: {e}"))?;
         let Some(player) = found else {
@@ -72,23 +98,69 @@ fn run() -> Result<(), String> {
                 info!("Waiting for a player named like \"{}\".", config.player);
                 waiting_said = true;
             }
-            thread::sleep(PLAYER_RETRY);
+            nap(PLAYER_RETRY, &stop);
             continue;
         };
         info!("Following {}.", player.name);
-        follow(&player, &config, &cache, started);
-        info!("{} has gone.", player.name);
+        let now = Following {
+            player: &player,
+            config: &config,
+            cache: &cache,
+            analyser: analyser.as_ref(),
+            started,
+            stop: &stop,
+        };
+        if follow(&now) {
+            info!("{} has gone.", player.name);
+        }
         waiting_said = false;
+    }
+    if let Some(analyser) = analyser {
+        analyser.stop();
+    }
+    info!("Stopped.");
+    Ok(())
+}
+
+/// Sleep for `length`, or until asked to stop.
+fn nap(length: Duration, stop: &AtomicBool) {
+    let slice = Duration::from_millis(50);
+    let until = Instant::now() + length;
+    while !stop.load(Ordering::Relaxed) && Instant::now() < until {
+        thread::sleep(slice.min(until.saturating_duration_since(Instant::now())));
     }
 }
 
-/// Follow `player` until it goes away.
-fn follow(player: &Player, config: &Config, cache: &Path, started: Instant) {
+/// What following a player needs.
+struct Following<'a> {
+    player: &'a Player,
+    config: &'a Config,
+    cache: &'a Path,
+    analyser: Option<&'a Analyser>,
+    /// The start of the clock reports are timed on.
+    started: Instant,
+    stop: &'a AtomicBool,
+}
+
+/// Follow the player until it goes away, which gives true, or until asked
+/// to stop.
+fn follow(now: &Following) -> bool {
+    let Following {
+        player,
+        config,
+        cache,
+        analyser,
+        started,
+        stop,
+    } = *now;
     let mut listener = Listener::new(config.recording);
-    let mut recorder: Option<Recorder> = None;
+    // The recording in progress, and how far into the song it started.
+    let mut recorder: Option<(Recorder, f32)> = None;
     let poll = Duration::from_secs_f32(config.poll_secs.max(0.01));
-    loop {
+    let mut gone = false;
+    while !stop.load(Ordering::Relaxed) {
         let Ok(report) = player.report() else {
+            gone = true;
             break;
         };
         // The position was true at some moment between asking and being
@@ -111,7 +183,8 @@ fn follow(player: &Player, config: &Config, cache: &Path, started: Instant) {
         for event in listener.observe(&seen) {
             match event {
                 Event::Started(track) => {
-                    recorder = start(&track, player, config, cache, seen.position);
+                    recorder = start(&track, player, config, cache, seen.position)
+                        .map(|recorder| (recorder, seen.position));
                 }
                 Event::Ended {
                     track,
@@ -125,18 +198,23 @@ fn follow(player: &Player, config: &Config, cache: &Path, started: Instant) {
                         strayed.0 * 1000.0,
                         strayed.1 * 1000.0
                     );
-                    if let Some(recorder) = recorder.take() {
-                        finish(recorder, &track, whole, spoilt_by, position);
+                    if let Some((recorder, from)) = recorder.take() {
+                        let kept = finish(recorder, &track, from, whole, spoilt_by, position);
+                        if let (Some(directory), Some(analyser)) = (kept, analyser) {
+                            analyser.queue(directory);
+                        }
                     }
                 }
             }
         }
-        thread::sleep(poll);
+        nap(poll, stop);
     }
-    // The player went away with a song still playing.
-    if let Some(recorder) = recorder {
+    // A song was still playing: its listen is not whole.
+    if let Some((recorder, _)) = recorder {
+        info!("Dropped the recording in progress.");
         discard(recorder);
     }
+    gone
 }
 
 /// Start recording `track`, unless there is a recording of it already.
@@ -170,8 +248,17 @@ fn start(
     }
 }
 
-/// Stop a recording, and keep it if the song was heard whole.
-fn finish(recorder: Recorder, track: &Track, whole: bool, spoilt_by: Option<&str>, position: f32) {
+/// Stop a recording, and keep it if the song was heard whole. `from` is
+/// how far into the song the recording started. Gives the song's directory
+/// if the recording was kept.
+fn finish(
+    recorder: Recorder,
+    track: &Track,
+    from: f32,
+    whole: bool,
+    spoilt_by: Option<&str>,
+    position: f32,
+) -> Option<PathBuf> {
     let name = format!("{} - {}", track.artist, track.title);
     if !whole {
         warn!(
@@ -180,7 +267,7 @@ fn finish(recorder: Recorder, track: &Track, whole: bool, spoilt_by: Option<&str
             track.length
         );
         discard(recorder);
-        return;
+        return None;
     }
     let partial = recorder.path.clone();
     let kept = partial.with_file_name(RECORDING_NAME);
@@ -189,14 +276,21 @@ fn finish(recorder: Recorder, track: &Track, whole: bool, spoilt_by: Option<&str
         "title": track.title,
         "artist": track.artist,
         "length": track.length,
+        "recorded_from": from,
     });
     let result = recorder
         .stop()
         .and_then(|()| fs::rename(&partial, &kept))
         .and_then(|()| fs::write(kept.with_file_name("track.json"), details.to_string()));
     match result {
-        Ok(()) => info!("{name}: kept {}.", kept.display()),
-        Err(e) => error!("{name}: could not keep the recording: {e}"),
+        Ok(()) => {
+            info!("{name}: kept {}.", kept.display());
+            kept.parent().map(Path::to_owned)
+        }
+        Err(e) => {
+            error!("{name}: could not keep the recording: {e}");
+            None
+        }
     }
 }
 
@@ -206,15 +300,15 @@ fn discard(recorder: Recorder) {
     let _ = fs::remove_file(path);
 }
 
-/// Remove the recordings an earlier run left unfinished.
+/// Remove the recordings and analyses an earlier run left unfinished.
 fn clear_partials(cache: &Path) {
     let Ok(tracks) = fs::read_dir(cache.join("tracks")) else {
         return;
     };
-    for partial in tracks
-        .flatten()
-        .map(|track| track.path().join(PARTIAL_NAME))
-    {
+    let partials = tracks.flatten().flat_map(|track| {
+        [PARTIAL_NAME, PARTIAL_ANALYSIS_NAME].map(|name| track.path().join(name))
+    });
+    for partial in partials {
         if partial.exists() {
             match fs::remove_file(&partial) {
                 Ok(()) => info!("Removed the unfinished {}.", partial.display()),
