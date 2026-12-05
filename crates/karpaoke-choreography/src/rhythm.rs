@@ -111,6 +111,9 @@ pub struct Hit {
     /// Whether it is played as big as the joint goes: part of a fill, or of
     /// the hits that bring the drums in.
     pub accent: bool,
+    /// Its number among the played hits of its fill, counting every drum,
+    /// from 0. None for a hit that is not part of a fill.
+    pub fill: Option<usize>,
     pub kind: HitKind,
     /// How hard the analysis heard it, used to choose between a kick and a
     /// snare that are the same hit.
@@ -193,6 +196,7 @@ impl Rhythm {
             drop_doubles(first, second);
         }
         hold_after_entries(&mut drums, &grid, feel.entry_breath);
+        number_fills(&mut drums, &places);
 
         let named = |name: &str| drums.iter().position(|(drum, _)| *drum == name);
         // The whole drums, when that is all there is, are the tail's.
@@ -478,6 +482,7 @@ fn read_hit(
         time: event.time,
         size: 1.0 - (1.0 - feel.soft_hit) * f32::from(level) / 4.0,
         accent: false,
+        fill: None,
         kind,
         strength: event.strength,
     }
@@ -508,6 +513,8 @@ fn mark_fills(
                 && per_bar[place.bar] >= FILL_HITS
             {
                 hit.accent = true;
+                // Numbered once it is known which hits are played.
+                hit.fill = Some(0);
             }
         }
     }
@@ -560,13 +567,46 @@ fn hold_after_entries(drums: &mut [(&'static str, Vec<Hit>)], grid: &Grid, breat
         }
         for entry in &entries {
             if entry.first <= hit.time && hit.time <= entry.last {
+                // An entry is everybody's, not a fill to pass around.
                 hit.accent = true;
+                hit.fill = None;
             }
             // A hit due right as the stillness ends is played.
             if entry.last < hit.time && hit.time < entry.still_until - GRID_SLACK_SECS {
                 hit.kind = HitKind::Dropped;
             }
         }
+    }
+}
+
+/// Number the played hits of each bar's fill in time order, across the
+/// drums.
+fn number_fills(drums: &mut [(&'static str, Vec<Hit>)], places: &[Vec<Option<Place>>]) {
+    let mut fills: Vec<(usize, f32, &mut Hit)> = Vec::new();
+    for ((_, hits), places) in drums.iter_mut().zip(places) {
+        for (hit, place) in hits.iter_mut().zip(places) {
+            match place {
+                Some(place) if hit.fill.is_some() && hit.is_played() => {
+                    fills.push((place.bar, hit.time, hit));
+                }
+                _ => hit.fill = None,
+            }
+        }
+    }
+    fills.sort_by(|a, b| {
+        (a.0, a.1)
+            .partial_cmp(&(b.0, b.1))
+            .expect("times are numbers")
+    });
+    let mut number = 0;
+    let mut bar = None;
+    for (in_bar, _, hit) in fills {
+        if bar != Some(in_bar) {
+            bar = Some(in_bar);
+            number = 0;
+        }
+        hit.fill = Some(number);
+        number += 1;
     }
 }
 
@@ -732,9 +772,10 @@ mod tests {
         snare.sort_by(f32::total_cmp);
         let rhythm = read(16, &pattern(&[0.0, 2.0], 0, 8), &snare, &[]);
         let head = rhythm.head().unwrap();
-        for time in [15.125, 15.25, 15.375] {
+        for (number, time) in [15.125, 15.25, 15.375].into_iter().enumerate() {
             assert_eq!(at(head, time).kind, HitKind::Extra);
             assert!(at(head, time).accent);
+            assert_eq!(at(head, time).fill, Some(number));
         }
         assert_eq!(at(head, 14.5).kind, HitKind::Groove);
         assert!(!at(head, 14.5).accent);
@@ -820,6 +861,7 @@ mod tests {
         let rhythm = read(16, &kick, &snare, &[]);
         let (tail, head) = (rhythm.tail().unwrap(), rhythm.head().unwrap());
         assert!(at(head, 4.0).accent && at(head, 4.25).accent);
+        assert_eq!(at(head, 4.0).fill, None);
         // The kick at 5.0 s falls in the stillness; the snare at 5.5 s is
         // where the groove is picked up.
         assert_eq!(at(tail, 5.0).kind, HitKind::Dropped);

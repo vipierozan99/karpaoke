@@ -24,6 +24,7 @@ use karpaoke_core::Joint;
 
 use crate::analysis::{Analysis, Part, level_at};
 use crate::cast::{self, Role};
+use crate::ensemble::{self, Figure};
 use crate::rhythm::{self, Feel, Hit, Rhythm};
 
 /// How close a downbeat must be to a beat to be that beat, in seconds. The
@@ -43,9 +44,15 @@ const FULL_STANDOUT: f32 = 0.5;
 /// share of the time to the next hit, so the joint comes back between them
 /// and a roll reads as separate hits.
 const PULSE_SHARE: f32 = 0.6;
+/// A phrase can be split between kick and snare when each plays at least
+/// this many hits in it.
+const SPLIT_MIN_HITS: usize = 2;
+/// How far, in seconds, a hit on the first beat of a bar can come before the
+/// beat itself and still be counted in that bar.
+const BAR_SLACK_SECS: f32 = 0.06;
 /// Parts cut out of another part. Counting them as well would count the
 /// drums and the voice twice.
-const DERIVED_PARTS: [&str; 5] = ["kick", "snare", "hihat", "lead", "backing"];
+pub(crate) const DERIVED_PARTS: [&str; 5] = ["kick", "snare", "hihat", "lead", "backing"];
 
 /// The numbers that shape the movement. All times are in seconds, all
 /// positions are fractions of a joint's travel.
@@ -105,6 +112,9 @@ pub struct Style {
     /// How big the moves are in a song with no drums, where the fish keep
     /// time with the beat instead, as a fraction of the full movement.
     pub quiet_beat: f32,
+    /// Whether the dancing fish change figure from phrase to phrase and
+    /// pass fills around. Without it they all make every move.
+    pub figures: bool,
 }
 
 impl Default for Style {
@@ -136,6 +146,7 @@ impl Default for Style {
             soft_hit: 0.7,
             entry_breath: 2.0,
             quiet_beat: 0.4,
+            figures: true,
         }
     }
 }
@@ -168,6 +179,10 @@ pub struct Choreographer {
     /// The drums read as rhythm, with the settings in `rhythm_for`.
     rhythm: Rhythm,
     rhythm_for: Option<Feel>,
+    /// The figure the dancers take through each phrase of `rhythm`.
+    figures: Vec<Figure>,
+    /// When each bar starts, in seconds.
+    bars: Vec<f32>,
 }
 
 impl Choreographer {
@@ -185,6 +200,12 @@ impl Choreographer {
             voices_smoothing: f32::NAN,
             rhythm: Rhythm::default(),
             rhythm_for: None,
+            figures: Vec::new(),
+            bars: beats
+                .iter()
+                .filter(|beat| beat.downbeat)
+                .map(|beat| beat.time)
+                .collect(),
             analysis,
             style: Style::default(),
             cast,
@@ -319,6 +340,7 @@ impl Choreographer {
         // first, the third and so on.
         let hit = self.pulse(snare, time, style.head_nod_length, |index| {
             self.place_in_run(snare, index).is_multiple_of(2)
+                && self.joins(fish, Joint::Head, &snare[index])
         });
         match hit {
             // A fill or an entry is played as big as the head goes.
@@ -390,13 +412,14 @@ impl Choreographer {
             return reach * beat.map_or(0.0, |(_, beat)| self.keeping_time(beat.time));
         }
         let size = |hit: Hit| if hit.accent { 1.0 } else { hit.size };
+        let joins = |hit: &Hit| self.joins(fish, Joint::Tail, hit);
         let own = kick
-            .and_then(|kick| self.pulse(kick, time, length, |_| true))
+            .and_then(|kick| self.pulse(kick, time, length, |index| joins(&kick[index])))
             .map(size);
         // The snare hits the head is too slow for.
         let for_head = snare.and_then(|snare| {
             self.pulse(snare, time, length, |index| {
-                !self.place_in_run(snare, index).is_multiple_of(2)
+                !self.place_in_run(snare, index).is_multiple_of(2) && joins(&snare[index])
             })
             .map(size)
         });
@@ -407,6 +430,50 @@ impl Choreographer {
         // start a flap where there is no hit.
         let highlight = beat.is_some_and(|(index, _)| self.highlights[index] > 0.0);
         reach * if highlight { 1.0 } else { flap }
+    }
+
+    /// Whether fish number `fish` makes the move of `joint` for `hit`, or
+    /// leaves it to the other dancers.
+    fn joins(&self, fish: usize, joint: Joint, hit: &Hit) -> bool {
+        let dancing = |fish: usize| self.singing(fish, hit.time).is_none();
+        if !self.style.figures || !dancing(fish) {
+            return true;
+        }
+        let dancers = (0..self.cast.len()).filter(|&other| dancing(other)).count();
+        if dancers < 2 {
+            return true;
+        }
+        let rank = (0..fish).filter(|&other| dancing(other)).count();
+        if let Some(number) = hit.fill {
+            // A fill goes around the dancers, one hit each.
+            return number % dancers == rank;
+        }
+        if hit.accent {
+            // The hits that bring the drums in are everybody's.
+            return true;
+        }
+        let (figure, bar) = self.figure_at(hit.time + BAR_SLACK_SECS);
+        figure.includes(rank, joint == Joint::Tail, bar)
+    }
+
+    /// The figure the dancers are in at `time`, as of the last call to
+    /// [`Choreographer::target`], and the number of the bar within its
+    /// phrase, from 0.
+    pub fn figure_at(&self, time: f32) -> (Figure, usize) {
+        let phrases = self.rhythm.phrases();
+        let Some(phrase) = phrases
+            .partition_point(|&start| start <= time)
+            .checked_sub(1)
+        else {
+            return (Figure::Together, 0);
+        };
+        let bar_of = |time: f32| self.bars.partition_point(|&start| start <= time);
+        let figure = self
+            .figures
+            .get(phrase)
+            .copied()
+            .unwrap_or(Figure::Together);
+        (figure, bar_of(time).saturating_sub(bar_of(phrases[phrase])))
     }
 
     /// How big a move that only marks the beat at `time` is. The fish keep
@@ -437,6 +504,22 @@ impl Choreographer {
         if self.rhythm_for != Some(feel) {
             self.rhythm = Rhythm::read(&self.analysis, &self.beats, feel);
             self.rhythm_for = Some(feel);
+            // A phrase can be split between the drums if it has both.
+            let phrases = self.rhythm.phrases();
+            let can_split: Vec<bool> = (0..phrases.len())
+                .map(|phrase| {
+                    let end = phrases.get(phrase + 1).copied().unwrap_or(f32::MAX);
+                    [self.rhythm.tail(), self.rhythm.head()]
+                        .into_iter()
+                        .all(|drum| {
+                            let played = drum.unwrap_or_default().iter().filter(|hit| {
+                                hit.is_played() && phrases[phrase] <= hit.time && hit.time < end
+                            });
+                            played.count() >= SPLIT_MIN_HITS
+                        })
+                })
+                .collect();
+            self.figures = ensemble::figures(&self.analysis, phrases, &can_split);
         }
     }
 
@@ -958,5 +1041,72 @@ mod tests {
     fn a_fish_outside_the_cast_stays_at_rest() {
         let mut fish = solo();
         assert_eq!(fish.target(3, Joint::Tail, 5.05), 0.0);
+    }
+
+    /// Sixteen bars of kick on one and three and snare on two and four, in
+    /// four phrases, with a guitar in the second and the fourth. Nobody
+    /// sings, so every fish dances.
+    fn band() -> Song {
+        let on = |places: [f32; 2]| -> Vec<f32> {
+            (0..16)
+                .flat_map(|bar| places.map(|beat| bar as f32 * 2.0 + beat * 0.5))
+                .collect()
+        };
+        let mut snare = on([1.0, 3.0]);
+        // A fill at the end of the second phrase.
+        snare.extend([15.125, 15.25, 15.375]);
+        snare.sort_by(f32::total_cmp);
+        Song::new(32)
+            .part("drums", 0.4, &[(0.0, 32.0)], &[])
+            .part("guitar", 0.4, &[(8.0, 16.0), (24.0, 32.0)], &[])
+            .part("kick", 0.4, &[(0.0, 32.0)], &on([0.0, 2.0]))
+            .part("snare", 0.4, &[(0.0, 32.0)], &snare)
+    }
+
+    /// Which of two dancers move `joint` at `time`.
+    fn movers(fish: &mut Choreographer, joint: Joint, time: f32) -> [bool; 2] {
+        [0, 1].map(|dancer| fish.target(dancer, joint, time) > 0.0)
+    }
+
+    #[test]
+    fn dancers_change_figure_from_phrase_to_phrase() {
+        let mut fish = Choreographer::new(band().build(), 2);
+        // The first phrase is thin: one dancer on the kick, one on the
+        // snare.
+        assert_eq!(fish.figure_at(2.0).0, Figure::Together);
+        assert_eq!(movers(&mut fish, Joint::Tail, 2.05), [true, false]);
+        assert_eq!(fish.figure_at(2.0).0, Figure::Split);
+        assert_eq!(movers(&mut fish, Joint::Head, 2.55), [false, true]);
+        // The second has the guitar: everybody.
+        assert_eq!(movers(&mut fish, Joint::Tail, 10.05), [true, true]);
+        assert_eq!(movers(&mut fish, Joint::Head, 10.55), [true, true]);
+        // The third is thin again: they trade bars.
+        assert_eq!(fish.figure_at(18.0), (Figure::Trade, 1));
+        assert_eq!(movers(&mut fish, Joint::Tail, 16.05), [true, false]);
+        assert_eq!(movers(&mut fish, Joint::Head, 16.55), [true, false]);
+        assert_eq!(movers(&mut fish, Joint::Tail, 18.05), [false, true]);
+
+        fish.style.figures = false;
+        assert_eq!(movers(&mut fish, Joint::Tail, 2.05), [true, true]);
+        assert_eq!(movers(&mut fish, Joint::Tail, 18.05), [true, true]);
+    }
+
+    #[test]
+    fn a_fill_is_passed_around_the_dancers() {
+        let mut fish = Choreographer::new(band().build(), 2);
+        // Three fast hits: head, tail, head, and a fish for each in turn.
+        assert_eq!(movers(&mut fish, Joint::Head, 15.13), [true, false]);
+        assert_eq!(movers(&mut fish, Joint::Tail, 15.26), [false, true]);
+        assert_eq!(movers(&mut fish, Joint::Head, 15.38), [true, false]);
+    }
+
+    #[test]
+    fn a_fish_dancing_on_its_own_makes_every_move() {
+        // The lead sings through the thin first phrase, which leaves one
+        // dancer: nothing to split.
+        let song = band().part("lead", 0.4, &[(0.0, 8.0)], &[]).build();
+        let mut fish = Choreographer::new(song, 2);
+        assert!(fish.target(1, Joint::Tail, 2.05) > 0.0);
+        assert!(fish.target(1, Joint::Head, 2.55) > 0.0);
     }
 }

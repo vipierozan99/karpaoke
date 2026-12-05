@@ -1,6 +1,6 @@
 //! Debug timeline: the parts of the song the fish act on, each on its own
 //! lane (the voices they sing, and the kick and snare they dance to, read
-//! as rhythm), then
+//! as rhythm, with each phrase start and the dancers' figure for it), then
 //! what the selected fish was meant to do and what its motors actually did,
 //! scrolling past the present.
 
@@ -9,7 +9,7 @@ use std::ops::RangeInclusive;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use egui::Color32;
-use egui_plot::{GridMark, Line, Plot, PlotBounds, PlotPoints, PlotUi, VLine};
+use egui_plot::{GridMark, Line, Plot, PlotBounds, PlotPoint, PlotPoints, PlotUi, Text, VLine};
 use karpaoke_choreography::{Choreographer, HitKind, Part};
 use karpaoke_core::Joint;
 
@@ -100,6 +100,7 @@ pub fn draw(
             for (colour, text) in [
                 (BEAT, "beat"),
                 (DOWNBEAT, "first beat of a bar"),
+                (PHRASE, "phrase start, and how the dancers share it"),
                 (WANTED, "wanted position"),
             ] {
                 ui.colored_label(colour, text);
@@ -233,9 +234,17 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
                     plot.vline(VLine::new("", beat.time as f64).color(colour).width(1.0));
                 }
             }
+            // Each phrase start, with the figure the dancers take from it.
             for &phrase in rhythm.phrases() {
                 if in_window(phrase) {
                     plot.vline(VLine::new("", phrase as f64).color(PHRASE).width(2.0));
+                    let (figure, _) = choreographer.figure_at(phrase);
+                    let corner = PlotPoint::new(phrase as f64, count.max(1) as f64);
+                    plot.text(
+                        Text::new("", corner, format!(" {}", figure.name()))
+                            .anchor(egui::Align2::LEFT_TOP)
+                            .color(PHRASE),
+                    );
                 }
             }
 

@@ -178,6 +178,14 @@ what. It works for any number of fish.
   - *Mended bars:* where the beat tracker marks two beats as the start of
     the same bar, so that a bar of four comes out as one and three, the
     pieces are put back together.
+- **Figures:** the fish that are dancing do not all make every move. Each
+  phrase has a figure: *together* in the fuller half of the phrases, and in
+  the ones between either *split* (every other dancer on the kick with its
+  tail, the ones between on the snare with their heads) or *trade* (they
+  take the bars in turn). A fill is passed around, one hit to each dancer,
+  and the hits that bring the drums in are everybody's. A fish dancing on
+  its own makes every move. A switch in the panel turns this off, and the
+  timeline names each phrase's figure.
 - **Beats, not seconds:** anything that describes the music (how long a rest
   is, which hits belong together, how long to hold still) is measured in
   beats of the song's own tempo, taken from the beats around that moment.

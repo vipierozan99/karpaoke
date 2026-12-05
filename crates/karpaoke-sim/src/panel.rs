@@ -265,6 +265,10 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
         "",
         "movement in a song with no drums",
     );
+    ui.checkbox(
+        &mut style.figures,
+        "dancers change figure with the phrase and pass fills around",
+    );
     if ui.button("Reset style").clicked() {
         *style = Style::default();
     }
