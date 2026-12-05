@@ -7,7 +7,9 @@
 mod analysis;
 pub mod cast;
 mod choreographer;
+mod rhythm;
 
 pub use analysis::{Analysis, Beats, Event, Part};
 pub use cast::{CASTABLE, Role};
 pub use choreographer::{Beat, Choreographer, Style};
+pub use rhythm::{Hit, HitKind, Rhythm};

@@ -142,15 +142,31 @@ what. It works for any number of fish.
   and the other singers turn less. Every fish dances the same way whenever it
   is not singing.
 - **The drums move the bodies:** a kick flaps the tail and a snare nods the
-  head, each as far as the hit is hard. Nothing moves just to keep time, so
-  the fish do what the drummer does and are still when the drums stop. Snare
-  hits too close together for the head are shared out, head then tail then
-  head, and hits faster than a move can be held are each cut short, so a roll
-  reads as separate hits. Only a voice turns a head out to sing. A song with
-  no drums at all falls back on a small move on each beat.
-- **Room around a drum entry:** the few hits that bring the drums in after a
-  rest are left to stand on their own. The fish make those moves, then hold
-  still for two beats before picking up the groove.
+  head. Nothing moves just to keep time, so the fish do what the drummer does
+  and are still when the drums stop. Snare hits too close together for the
+  head are shared out, head then tail then head, and hits faster than a move
+  can be held are each cut short, so a roll reads as separate hits. Only a
+  voice turns a head out to sing. A song with no drums at all falls back on a
+  small move on each beat.
+- **Drums read as rhythm:** which hits count and how big each move is comes
+  from reading the drums against the beat, not from how loud each hit came
+  out.
+  - *Grid:* every hit is given its place in its bar, to a quarter of a beat.
+  - *Groove:* a place in the bar that is hit in most of the bars around
+    belongs to the pattern the drums are repeating, and a hit there always
+    counts. The bars before and the bars after are each tried, so a section
+    plays its own pattern from its first bar to its last.
+  - *Departures:* a hit outside the groove has to stand out to count.
+    Several in one bar are a fill and are played big. A kick and a snare
+    that fall together are one hit, kept on the drum whose groove it is in.
+  - *Entries:* the few hits that bring the drums in after a bar of rest are
+    played big, and then the fish hold still for two beats before picking up
+    the groove, so the entry stands on its own.
+  - *Metric weight:* a move is sized by where its hit falls in the bar: the
+    first beat most, then the middle of the bar, the other beats, the half
+    beats and the quarters.
+  - *Phrases:* bars are counted in fours, and in the last bar of a phrase,
+    where fills come, a hit outside the groove needs to stand out less.
 - **Beats, not seconds:** anything that describes the music (how long a rest
   is, which hits belong together, how long to hold still) is measured in
   beats of the song's own tempo, taken from the beats around that moment.
@@ -250,7 +266,8 @@ The model runs at a fixed step, independent of frame rate.
 
 A scrolling view of what the fish act on: a lane per voice (its level and
 where it sings, in the colour of the fish cast for it), a lane each for the
-kick and the snare (a stem per hit, in the colour of the joint it moves), the
+kick and the snare (a stem per hit: in the joint's colour for the groove,
+white for a fill or an entry, faint when not played), the
 beats, and commanded versus simulated joint positions for the selected fish.
 
 ### Other requirements

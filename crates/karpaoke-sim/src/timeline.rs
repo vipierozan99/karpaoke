@@ -1,5 +1,6 @@
 //! Debug timeline: the parts of the song the fish act on, each on its own
-//! lane (the voices they sing, and the kick and snare they dance to), then
+//! lane (the voices they sing, and the kick and snare they dance to, read
+//! as rhythm), then
 //! what the selected fish was meant to do and what its motors actually did,
 //! scrolling past the present.
 
@@ -9,7 +10,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use egui::Color32;
 use egui_plot::{GridMark, Line, Plot, PlotBounds, PlotPoints, PlotUi, VLine};
-use karpaoke_choreography::{Choreographer, Part};
+use karpaoke_choreography::{Choreographer, HitKind, Part};
 use karpaoke_core::Joint;
 
 use crate::audio::panel::AudioPanel;
@@ -37,6 +38,8 @@ const VOICE_LANES: [&str; 3] = ["lead", "backing", "vocals"];
 const DRUM_LANES: [(&str, Joint); 2] = [("kick", Joint::Tail), ("snare", Joint::Head)];
 const WHOLE_DRUMS: &str = "drums";
 
+/// A drum hit outside the groove that is played anyway: a fill, a pickup.
+const EXTRA_HIT: Color32 = Color32::from_rgb(245, 245, 245);
 /// A part no fish has as its own.
 const UNCAST: Color32 = Color32::from_rgb(125, 125, 125);
 const BEAT: Color32 = Color32::from_rgb(80, 80, 115);
@@ -102,8 +105,10 @@ pub fn draw(
             ui.label("· coloured lines: where the motor got to")
                 .on_hover_text(
                     "A voice lane shows the voice's level and a bar where it sings, in the \
-                     colour of the fish cast for it. A drum lane shows a stem at each hit, \
-                     in the colour of the joint it moves; faint hits are too soft to count.",
+                     colour of the fish cast for it. A drum lane shows a stem at each hit, as \
+                     tall as its move is big: in the colour of the joint it moves when it is \
+                     part of the groove, white when it is a fill or brings the drums in, and \
+                     faint when it is not played.",
                 );
         });
         if !settings.open {
@@ -196,7 +201,7 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
     // Lane `i` from the top spans this height upwards from its floor.
     let floor = |lane: usize| (count - 1 - lane) as f32;
     let names: Vec<String> = lanes.iter().map(|(name, ..)| (*name).to_owned()).collect();
-    let counts = choreographer.style.hit_salience;
+    let rhythm = choreographer.rhythm();
 
     row("parts", LANE_HEIGHT * count.max(1) as f32, false)
         .show_grid([false, false])
@@ -255,18 +260,17 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
                     }
                     Lane::Drum(joint) => {
                         let colour = JOINT_COLOURS[joint.index()];
-                        // A stem as tall as the hit is hard; faint if it is
-                        // too soft to move the fish.
-                        for hit in part.events.iter().filter(|hit| in_window(hit.time)) {
+                        for hit in rhythm.hits(name).iter().filter(|hit| in_window(hit.time)) {
+                            let size = if hit.accent { 1.0 } else { hit.size };
+                            let (colour, width) = match hit.kind {
+                                HitKind::Groove => (colour, 2.0),
+                                HitKind::Extra => (EXTRA_HIT, 2.0),
+                                HitKind::Dropped => (colour.gamma_multiply(0.3), 1.0),
+                            };
                             let stem = vec![
                                 [hit.time as f64, base as f64],
-                                [hit.time as f64, lift(hit.strength)],
+                                [hit.time as f64, lift(size)],
                             ];
-                            let (colour, width) = if hit.salience >= counts {
-                                (colour, 2.0)
-                            } else {
-                                (colour.gamma_multiply(0.3), 1.0)
-                            };
                             plot.line(Line::new("", stem).color(colour).width(width));
                         }
                     }

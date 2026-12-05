@@ -241,12 +241,17 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
     slider(&mut style.tail_flap, 1.0, "", "tail flap, dancing");
     slider(&mut style.tail_flap_singing, 1.0, "", "tail flap, singing");
     slider(&mut style.tail_flap_length, 0.5, " s", "tail flap length");
-    slider(&mut style.hit_salience, 1.0, "", "drum hits above salience");
+    slider(
+        &mut style.hit_salience,
+        1.0,
+        "",
+        "hits outside the groove above salience",
+    );
     slider(
         &mut style.soft_hit,
         1.0,
         "",
-        "soft hit, share of a hard one",
+        "move on a weak beat, share of a strong one",
     );
     slider(
         &mut style.entry_breath,

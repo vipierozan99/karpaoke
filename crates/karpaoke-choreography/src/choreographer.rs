@@ -5,17 +5,15 @@
 //! heard a fish sings: head out, mouth following the voice. The rest of the
 //! time it dances, and every fish dances the same way.
 //!
-//! The drums move the bodies, hit by hit: a kick flaps the tail, a snare
-//! nods the head, each as far as the hit is hard. Snare hits too close
-//! together for the head to follow are shared out, head then tail then
-//! head. Nothing moves just to keep time, so what the fish do is what the
-//! drummer does, and when the drums stop the fish are still. One hit is one
-//! move: a highlight of the song makes the move for its hit bigger, it does
-//! not add another. Only a song with no drums at all falls back on the beat.
-//!
-//! The hits that bring the drums in after a rest are left to stand on their
-//! own: the fish make those moves and then hold still for a moment before
-//! they pick up the groove.
+//! The drums move the bodies, hit by hit: a kick flaps the tail and a snare
+//! nods the head. Which hits count, and how big each move is, comes from
+//! reading the drums as rhythm (see [`crate::rhythm`]): the groove they
+//! repeat, the fills and entries that depart from it, and where in the bar
+//! each hit falls. Snare hits too close together for the head to follow are
+//! shared out, head then tail then head. Nothing moves just to keep time, so
+//! when the drums stop the fish are still. One hit is one move: a highlight
+//! of the song makes the move for its hit bigger, it does not add another.
+//! Only a song with no drums at all falls back on the beat.
 //!
 //! One singing fish has the spotlight and turns all the way out; the others
 //! turn part way.
@@ -24,8 +22,9 @@ use std::collections::HashMap;
 
 use karpaoke_core::Joint;
 
-use crate::analysis::{Analysis, Event, Part, level_at};
+use crate::analysis::{Analysis, Part, level_at};
 use crate::cast::{self, Role};
+use crate::rhythm::{Feel, Hit, Rhythm};
 
 /// How close a downbeat must be to a beat to be that beat, in seconds. The
 /// tracker reports both on the same grid, so this only absorbs rounding.
@@ -40,38 +39,10 @@ const HIGHLIGHT_REACH_BEATS: usize = 8;
 /// A beat that outweighs its surroundings by this much gets the full bump.
 /// One that only just stands out gets half of it.
 const FULL_STANDOUT: f32 = 0.5;
-/// The drum the dancing head follows.
-const HEAD_DRUM: &str = "snare";
-/// The drum the tail follows, and what stands in for it in a song where
-/// the analysis could not tell the drums apart.
-const TAIL_DRUM: &str = "kick";
-const WHOLE_DRUMS: &str = "drums";
 /// When hits come faster than a move can be held, each move is cut to this
 /// share of the time to the next hit, so the joint comes back between them
 /// and a roll reads as separate hits.
 const PULSE_SHARE: f32 = 0.6;
-/// The drums have rested when they go this many beats with no notable
-/// hit: a bar of common time. The hits that follow bring them back in.
-const ENTRY_REST_BEATS: f32 = 4.0;
-/// The second hit of a group that brings the drums in follows the first
-/// within this many beats. Later than that, the first hit came in alone.
-const ENTRY_GAP_BEATS: f32 = 1.5;
-/// The group goes on while its hits stay about as close together as the
-/// first two: no gap more than this many times theirs. A wider gap is where
-/// the group ends and the groove begins.
-const ENTRY_GAP_GROWTH: f32 = 1.5;
-/// Hits that go on for more than this many beats are the groove starting,
-/// not a few hits to bring it in.
-const ENTRY_MAX_BEATS: f32 = 3.0;
-/// How far, in seconds, the analysis can place a hit from where it belongs
-/// on the beat grid.
-const GRID_SLACK_SECS: f32 = 0.06;
-/// The length of a beat at some point in the song is the middle value of
-/// the gaps between this many beats either side, which rides over a beat
-/// the tracker put early or late.
-const TEMPO_REACH_BEATS: usize = 4;
-/// The beat length assumed for a song with too few beats to measure.
-const DEFAULT_BEAT_SECS: f32 = 0.5;
 /// Parts cut out of another part. Counting them as well would count the
 /// drums and the voice twice.
 const DERIVED_PARTS: [&str; 5] = ["kick", "snare", "hihat", "lead", "backing"];
@@ -121,14 +92,14 @@ pub struct Style {
     pub tail_flap_singing: f32,
     /// How long a flap is held.
     pub tail_flap_length: f32,
-    /// A drum hit moves the fish if it is at least this notable: the tail
-    /// for a kick, the head for a snare.
+    /// A drum hit outside the groove moves the fish if it is at least this
+    /// notable. A hit in the groove always does.
     pub hit_salience: f32,
     /// How many beats the fish hold still after the hits that bring the
     /// drums in following a rest, so those hits stand on their own.
     pub entry_breath: f32,
-    /// How far the softest hit moves a joint, as a fraction of what the
-    /// hardest does. Near 1.0, a steady groove gives steady moves.
+    /// How big the move is for a hit in the weakest place in the bar, a
+    /// quarter of a beat, as a fraction of one on the first beat.
     pub soft_hit: f32,
 
     /// How big the moves are in a song with no drums, where the fish keep
@@ -161,9 +132,6 @@ impl Default for Style {
             // Long enough for the default servo to finish the swing; a shorter
             // flap turns back part way.
             tail_flap_length: 0.18,
-            // Low enough to take every ordinary kick and snare. At 0.5 the
-            // cut fell among them, and the same kick moved the tail in one
-            // bar and not the next.
             hit_salience: 0.3,
             soft_hit: 0.7,
             entry_breath: 2.0,
@@ -197,10 +165,9 @@ pub struct Choreographer {
     /// Each voice's loudness, smoothed over `voices_smoothing` seconds.
     voices: HashMap<String, Vec<f32>>,
     voices_smoothing: f32,
-    /// The stretches of stillness after the drums come in. Worked out with
-    /// the style values in `breaths_for`.
-    breaths: Vec<(f32, f32)>,
-    breaths_for: (f32, f32),
+    /// The drums read as rhythm, with the settings in `rhythm_for`.
+    rhythm: Rhythm,
+    rhythm_for: Option<Feel>,
 }
 
 impl Choreographer {
@@ -216,8 +183,8 @@ impl Choreographer {
             highlights_standout: f32::NAN,
             voices: HashMap::new(),
             voices_smoothing: f32::NAN,
-            breaths: Vec::new(),
-            breaths_for: (f32::NAN, f32::NAN),
+            rhythm: Rhythm::default(),
+            rhythm_for: None,
             analysis,
             style: Style::default(),
             cast,
@@ -261,7 +228,7 @@ impl Choreographer {
         }
         self.refresh_highlights();
         self.refresh_voices();
-        self.refresh_breaths();
+        self.refresh_rhythm();
         let position = match joint {
             Joint::Mouth => self.mouth(fish, time),
             Joint::Head => self.head(fish, time),
@@ -340,51 +307,36 @@ impl Choreographer {
             return out * (1.0 - style.head_bump * highlight);
         }
 
-        let nod = match self.part(HEAD_DRUM) {
-            Some(snare) => self.pulse(snare, time, style.head_nod_length, |hit| {
-                self.notable(hit) && self.place_in_run(snare, hit).is_multiple_of(2)
-            }),
+        let Some(snare) = self.rhythm.head() else {
             // No snare to follow: mark the bars instead.
-            None => beat
+            return beat
                 .filter(|(_, beat)| beat.downbeat)
-                .map_or(0.0, |(_, beat)| self.keeping_time(beat.time)),
+                .map_or(0.0, |(_, beat)| {
+                    style.head_nod * self.keeping_time(beat.time)
+                });
         };
-        if nod > 0.0 {
+        // A run of fast hits is shared with the tail: the head takes the
+        // first, the third and so on.
+        let hit = self.pulse(snare, time, style.head_nod_length, |index| {
+            self.place_in_run(snare, index).is_multiple_of(2)
+        });
+        match hit {
+            // A fill or an entry is played as big as the head goes.
+            Some(hit) if hit.accent => 1.0,
             // A highlight makes the nod for its hit bigger. It does not
             // start a nod where there is no hit.
-            (style.head_nod * nod).max(highlight)
-        } else {
-            0.0
+            Some(hit) => (style.head_nod * hit.size).max(highlight),
+            None => 0.0,
         }
     }
 
-    /// The drum the tail follows, if the song has one.
-    fn tail_drum(&self) -> Option<&Part> {
-        self.part(TAIL_DRUM).or_else(|| self.part(WHOLE_DRUMS))
-    }
-
-    /// Whether a drum hit moves the fish: it stands out enough, and it does
-    /// not fall in the stillness after the drums come in.
-    fn notable(&self, hit: &Event) -> bool {
-        // A hit due right as the stillness ends is played.
-        hit.salience >= self.style.hit_salience
-            && !self
-                .breaths
-                .iter()
-                .any(|&(from, to)| from < hit.time && hit.time < to - GRID_SLACK_SECS)
-    }
-
-    /// Where `hit` comes in its run of notable hits of `part` that follow
-    /// each other too fast for the head: 0 for the first, or for a hit on
-    /// its own.
-    fn place_in_run(&self, part: &Part, hit: &Event) -> usize {
-        let before = part.events.partition_point(|event| event.time < hit.time);
+    /// Where the played hit numbered `index` comes in its run of played
+    /// hits that follow each other too fast for the head: 0 for the first,
+    /// or for a hit on its own.
+    fn place_in_run(&self, hits: &[Hit], index: usize) -> usize {
         let mut place = 0;
-        let mut later = hit.time;
-        for earlier in part.events[..before].iter().rev() {
-            if !self.notable(earlier) {
-                continue;
-            }
+        let mut later = hits[index].time;
+        for earlier in hits[..index].iter().rev().filter(|hit| hit.is_played()) {
             if later - earlier.time >= self.style.head_fastest {
                 break;
             }
@@ -394,30 +346,29 @@ impl Choreographer {
         place
     }
 
-    /// How hard the drum `part` is hitting at `time`, going by the hits
-    /// that `counts` accepts: the strength of the latest one while the move
-    /// for it is still held, and zero otherwise.
-    fn pulse(&self, part: &Part, time: f32, length: f32, counts: impl Fn(&Event) -> bool) -> f32 {
-        let Some(hit) = part
-            .events_between(time - length, time)
-            .iter()
+    /// The hit among `hits` whose move is being held at `time`, going by
+    /// the played hits that `counts` accepts by their number: the latest
+    /// one, for `length` seconds or until the next is on its way.
+    fn pulse(
+        &self,
+        hits: &[Hit],
+        time: f32,
+        length: f32,
+        counts: impl Fn(usize) -> bool,
+    ) -> Option<Hit> {
+        let counts = |index: usize| hits[index].is_played() && counts(index);
+        let after = hits.partition_point(|hit| hit.time <= time);
+        let index = (0..after)
             .rev()
-            .find(|hit| counts(hit))
-        else {
-            return 0.0;
-        };
+            .take_while(|&index| time - hits[index].time < length)
+            .find(|&index| counts(index))?;
+        let hit = hits[index];
         // Let go early if another hit is on its way.
-        let held = part
-            .events_between(time, hit.time + length / PULSE_SHARE)
-            .iter()
-            .find(|next| counts(next))
-            .map_or(length, |next| (next.time - hit.time) * PULSE_SHARE);
-        if time - hit.time < held {
-            let soft = self.style.soft_hit;
-            soft + (1.0 - soft) * hit.strength
-        } else {
-            0.0
-        }
+        let held = (after..hits.len())
+            .take_while(|&next| hits[next].time < hit.time + length / PULSE_SHARE)
+            .find(|&next| counts(next))
+            .map_or(length, |next| (hits[next].time - hit.time) * PULSE_SHARE);
+        (time - hit.time < held).then_some(hit)
     }
 
     fn tail(&self, fish: usize, time: f32) -> f32 {
@@ -433,29 +384,36 @@ impl Choreographer {
             .beat_before(time)
             .filter(|(_, beat)| time - beat.time < length);
 
-        let kick = match self.tail_drum() {
-            Some(drum) => self.pulse(drum, time, length, |hit| self.notable(hit)),
+        let (kick, snare) = (self.rhythm.tail(), self.rhythm.head());
+        if kick.is_none() && snare.is_none() {
             // No drums to follow: mark the beats instead.
-            None => beat.map_or(0.0, |(_, beat)| self.keeping_time(beat.time)),
-        };
+            return reach * beat.map_or(0.0, |(_, beat)| self.keeping_time(beat.time));
+        }
+        let size = |hit: Hit| if hit.accent { 1.0 } else { hit.size };
+        let own = kick
+            .and_then(|kick| self.pulse(kick, time, length, |_| true))
+            .map(size);
         // The snare hits the head is too slow for.
-        let for_head = self.part(HEAD_DRUM).map_or(0.0, |snare| {
-            self.pulse(snare, time, length, |hit| {
-                self.notable(hit) && !self.place_in_run(snare, hit).is_multiple_of(2)
+        let for_head = snare.and_then(|snare| {
+            self.pulse(snare, time, length, |index| {
+                !self.place_in_run(snare, index).is_multiple_of(2)
             })
+            .map(size)
         });
-        let flap = kick.max(for_head);
+        let Some(flap) = own.into_iter().chain(for_head).reduce(f32::max) else {
+            return 0.0;
+        };
         // A highlight makes the flap for its hit a full one. It does not
         // start a flap where there is no hit.
         let highlight = beat.is_some_and(|(index, _)| self.highlights[index] > 0.0);
-        reach * if flap > 0.0 && highlight { 1.0 } else { flap }
+        reach * if highlight { 1.0 } else { flap }
     }
 
     /// How big a move that only marks the beat at `time` is. The fish keep
     /// time like this in a song with no drums, and not at all while the
     /// drums of a song that has them are resting.
     fn keeping_time(&self, time: f32) -> f32 {
-        match self.part(WHOLE_DRUMS) {
+        match self.part("drums") {
             Some(drums) if drums.is_playing(time, 0.0, 0.0) => 1.0,
             Some(_) => 0.0,
             None => self.style.quiet_beat,
@@ -469,39 +427,23 @@ impl Choreographer {
         Some((index, self.beats[index]))
     }
 
-    /// Find the stillness after each drum entry again if the style has
-    /// changed.
-    fn refresh_breaths(&mut self) {
-        let style = (self.style.hit_salience, self.style.entry_breath);
-        if self.breaths_for == style {
-            return;
+    /// Read the drums again if the style has changed.
+    fn refresh_rhythm(&mut self) {
+        let feel = Feel {
+            hit_salience: self.style.hit_salience,
+            soft_hit: self.style.soft_hit,
+            entry_breath: self.style.entry_breath,
+        };
+        if self.rhythm_for != Some(feel) {
+            self.rhythm = Rhythm::read(&self.analysis, &self.beats, feel);
+            self.rhythm_for = Some(feel);
         }
-        self.breaths_for = style;
-        // Every hit that moves a joint: the tail's drum and the head's.
-        let mut hits: Vec<f32> = [self.tail_drum(), self.part(HEAD_DRUM)]
-            .into_iter()
-            .flatten()
-            .flat_map(|part| &part.events)
-            .filter(|hit| hit.salience >= style.0)
-            .map(|hit| hit.time)
-            .collect();
-        hits.sort_by(f32::total_cmp);
-        self.breaths = find_breaths(&hits, style.1, |time| self.beat_secs(time));
     }
 
-    /// The length of a beat around `time`, in seconds.
-    fn beat_secs(&self, time: f32) -> f32 {
-        let here = self.beats.partition_point(|beat| beat.time <= time);
-        let from = here.saturating_sub(TEMPO_REACH_BEATS + 1);
-        let to = (here + TEMPO_REACH_BEATS).min(self.beats.len());
-        let mut gaps: Vec<f32> = self.beats[from..to]
-            .windows(2)
-            .map(|pair| pair[1].time - pair[0].time)
-            .collect();
-        gaps.sort_by(f32::total_cmp);
-        gaps.get(gaps.len() / 2)
-            .copied()
-            .unwrap_or(DEFAULT_BEAT_SECS)
+    /// The drums of the song read as rhythm, as of the last call to
+    /// [`Choreographer::target`].
+    pub fn rhythm(&self) -> &Rhythm {
+        &self.rhythm
     }
 
     /// Smooth the voices again if the style has changed.
@@ -528,37 +470,6 @@ impl Choreographer {
             self.highlights_standout = standout;
         }
     }
-}
-
-/// Find the stretches to hold still in: `breath` beats after each short
-/// group of hits that brings the drums in after a rest. `hits` is every
-/// drum hit that moves a joint, in time order, and `beat_secs` gives the
-/// length of a beat at a time in the song.
-fn find_breaths(hits: &[f32], breath: f32, beat_secs: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
-    let mut breaths = Vec::new();
-    let mut i = 0;
-    while i < hits.len() {
-        let beat = beat_secs(hits[i]);
-        let rested = i == 0 || hits[i] - hits[i - 1] >= ENTRY_REST_BEATS * beat;
-        if !rested {
-            i += 1;
-            continue;
-        }
-        // The hits that follow at the pace the first two set.
-        let gap = |from: usize| hits.get(from + 1).map(|next| next - hits[from]);
-        let pace = gap(i).filter(|&first| first < ENTRY_GAP_BEATS * beat);
-        let mut last = i;
-        while let (Some(pace), Some(next)) = (pace, gap(last))
-            && next <= pace * ENTRY_GAP_GROWTH
-        {
-            last += 1;
-        }
-        if hits[last] - hits[i] <= ENTRY_MAX_BEATS * beat && breath > 0.0 {
-            breaths.push((hits[last], hits[last] + breath * beat));
-        }
-        i = last + 1;
-    }
-    breaths
 }
 
 /// Average each value with the `reach` values either side of it. The
@@ -693,7 +604,14 @@ mod tests {
     }
 
     fn solo() -> Choreographer {
-        Choreographer::new(song(), 1)
+        even(Choreographer::new(song(), 1))
+    }
+
+    /// Make every move the same size wherever its hit falls in the bar, for
+    /// tests that are about which joint moves and when.
+    fn even(mut fish: Choreographer) -> Choreographer {
+        fish.style.soft_hit = 1.0;
+        fish
     }
 
     #[test]
@@ -728,7 +646,7 @@ mod tests {
             .part("kick", 0.4, &[(0.0, 10.0)], &[1.0, 3.0, 5.0, 7.0])
             .part("snare", 0.4, &[(0.0, 10.0)], &[2.0, 4.0, 6.0, 8.0])
             .build();
-        let mut fish = Choreographer::new(song, 1);
+        let mut fish = even(Choreographer::new(song, 1));
         // The kick is the tail's alone, the snare the head's alone.
         assert_eq!(fish.target(0, Joint::Tail, 3.05), 1.0);
         assert_eq!(fish.target(0, Joint::Head, 3.05), 0.0);
@@ -859,22 +777,23 @@ mod tests {
     #[test]
     fn a_fast_snare_pattern_goes_head_then_tail() {
         // Snare hits a fifth of a second apart, faster than the head can
-        // follow, then one on its own. All fall between beats.
+        // follow, then one on its own. All fall between beats. The three
+        // bring the drums in, so they are played big.
         let song = Song::new(10)
             .part("snare", 0.4, &[(0.0, 10.0)], &[5.2, 5.4, 5.6, 7.3])
             .build();
-        let mut fish = Choreographer::new(song, 1);
+        let mut fish = even(Choreographer::new(song, 1));
         let head = |fish: &mut Choreographer, time| fish.target(0, Joint::Head, time);
         let tail = |fish: &mut Choreographer, time| fish.target(0, Joint::Tail, time);
         // First hit: head.
-        assert_eq!(head(&mut fish, 5.25), 0.5);
+        assert_eq!(head(&mut fish, 5.25), 1.0);
         assert_eq!(tail(&mut fish, 5.25), 0.0);
         // Second: tail, while the head comes back.
         assert_eq!(head(&mut fish, 5.45), 0.0);
         assert_eq!(tail(&mut fish, 5.45), 1.0);
         // Third: head again.
-        assert_eq!(head(&mut fish, 5.65), 0.5);
-        // A hit on its own is the head's.
+        assert_eq!(head(&mut fish, 5.65), 1.0);
+        // An ordinary hit on its own is the head's, at the size of a nod.
         assert_eq!(head(&mut fish, 7.35), 0.5);
         assert_eq!(tail(&mut fish, 7.35), 0.0);
     }
@@ -955,42 +874,6 @@ mod tests {
     }
 
     #[test]
-    fn a_groove_that_starts_straight_away_gets_no_breath() {
-        // Two beats a second, and two beats of stillness.
-        let breaths = |hits: &[f32]| find_breaths(hits, 2.0, |_| 0.5);
-        // After a rest the drums come in with hits every 0.3 s and keep
-        // going: that is the groove, not a few hits to bring it in.
-        let hits: Vec<f32> = (0..20).map(|i| 3.0 + i as f32 * 0.3).collect();
-        assert_eq!(breaths(&hits), []);
-        // Two quick hits and then the groove at a slower pace are.
-        assert_eq!(breaths(&[3.0, 3.25, 3.7, 4.2]), [(3.25, 4.25)]);
-        // So are two hits a beat apart with nothing after them: both belong
-        // to the entry, and the stillness starts after the second.
-        assert_eq!(breaths(&[3.0, 3.5, 7.0, 7.5]), [(3.5, 4.5), (7.5, 8.5)]);
-        // And a hit that comes in alone.
-        assert_eq!(breaths(&[3.0, 4.0, 4.5, 5.0, 5.5, 6.0]), [(3.0, 4.0)]);
-    }
-
-    #[test]
-    fn everything_about_an_entry_scales_with_the_tempo() {
-        // The same figure at half the speed gets the same answer, with
-        // every time doubled.
-        let fast = find_breaths(&[3.0, 3.5, 7.0, 7.5], 2.0, |_| 0.5);
-        let slow = find_breaths(&[6.0, 7.0, 14.0, 15.0], 2.0, |_| 1.0);
-        assert_eq!(fast, [(3.5, 4.5), (7.5, 8.5)]);
-        assert_eq!(slow, [(7.0, 9.0), (15.0, 17.0)]);
-    }
-
-    #[test]
-    fn the_beat_is_measured_around_a_moment_and_rides_over_a_stray_one() {
-        let mut fish = solo();
-        assert_eq!(fish.beat_secs(5.0), 0.5);
-        // One beat tracked late.
-        fish.beats[10].time += 0.2;
-        assert_eq!(fish.beat_secs(5.0), 0.5);
-    }
-
-    #[test]
     fn a_highlight_with_no_drum_on_it_moves_no_dancer() {
         // No drums yet; the guitar and bass land together at 4 s.
         let song = Song::new(10)
@@ -1028,7 +911,7 @@ mod tests {
 
     #[test]
     fn a_fish_with_nothing_to_sing_only_dances() {
-        let mut fish = Choreographer::new(song(), 2);
+        let mut fish = even(Choreographer::new(song(), 2));
         assert_eq!(fish.cast()[1], Role::dancer());
         // While the other fish sings, this one keeps its head back and its
         // mouth shut, and flaps its tail on the kick at full size.
