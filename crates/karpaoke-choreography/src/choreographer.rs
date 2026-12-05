@@ -25,11 +25,9 @@ use karpaoke_core::Joint;
 use crate::analysis::{Analysis, Part, level_at};
 use crate::cast::{self, Role};
 use crate::ensemble::{self, Figure};
-use crate::rhythm::{self, Feel, Hit, Rhythm};
+use crate::meter::{self, Beat, GRID_SLACK_SECS, Grid};
+use crate::rhythm::{Feel, Hit, Rhythm};
 
-/// How close a downbeat must be to a beat to be that beat, in seconds. The
-/// tracker reports both on the same grid, so this only absorbs rounding.
-const SAME_BEAT_SECS: f32 = 0.03;
 /// A part's notable moment counts for a beat when it is this close to it.
 const HIGHLIGHT_WINDOW_SECS: f32 = 0.08;
 /// How much more a hit counts on the first beat of a bar.
@@ -47,9 +45,6 @@ const PULSE_SHARE: f32 = 0.6;
 /// A phrase can be split between kick and snare when each plays at least
 /// this many hits in it.
 const SPLIT_MIN_HITS: usize = 2;
-/// How far, in seconds, a hit on the first beat of a bar can come before the
-/// beat itself and still be counted in that bar.
-const BAR_SLACK_SECS: f32 = 0.06;
 /// Parts cut out of another part. Counting them as well would count the
 /// drums and the voice twice.
 pub(crate) const DERIVED_PARTS: [&str; 5] = ["kick", "snare", "hihat", "lead", "backing"];
@@ -151,15 +146,6 @@ impl Default for Style {
     }
 }
 
-/// A beat of the song.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Beat {
-    /// Seconds from the start of the song.
-    pub time: f32,
-    /// Whether this is the first beat of a bar.
-    pub downbeat: bool,
-}
-
 pub struct Choreographer {
     analysis: Analysis,
     pub style: Style,
@@ -189,7 +175,7 @@ impl Choreographer {
     /// A choreographer for `fish_count` fish, cast automatically from what
     /// is in the song.
     pub fn new(analysis: Analysis, fish_count: usize) -> Self {
-        let beats = mark_beats(&analysis);
+        let beats = meter::beats_of(&analysis);
         let cast = cast::auto(&analysis, fish_count);
         let weights = weigh_beats(&analysis, &beats);
         Self {
@@ -201,11 +187,7 @@ impl Choreographer {
             rhythm: Rhythm::default(),
             rhythm_for: None,
             figures: Vec::new(),
-            bars: beats
-                .iter()
-                .filter(|beat| beat.downbeat)
-                .map(|beat| beat.time)
-                .collect(),
+            bars: Grid::new(&beats).bar_starts(),
             analysis,
             style: Style::default(),
             cast,
@@ -427,7 +409,7 @@ impl Choreographer {
             // The hits that bring the drums in are everybody's.
             return true;
         }
-        let (figure, bar) = self.figure_at(hit.time + BAR_SLACK_SECS);
+        let (figure, bar) = self.figure_at(hit.time + GRID_SLACK_SECS);
         figure.includes(rank, joint == Joint::Tail, bar)
     }
 
@@ -635,27 +617,6 @@ fn pick_highlights(weights: &[f32], standout: f32) -> Vec<f32> {
             0.5 + 0.5 * (over / FULL_STANDOUT).min(1.0)
         })
         .collect()
-}
-
-/// Pair each beat with whether it starts a bar.
-fn mark_beats(analysis: &Analysis) -> Vec<Beat> {
-    let downbeats = &analysis.beats.downbeats;
-    let mut beats: Vec<Beat> = analysis
-        .beats
-        .times
-        .iter()
-        .map(|&time| {
-            // Both lists are in time order, so any downbeat near this beat is
-            // the first one not well before it.
-            let next = downbeats.partition_point(|&d| d < time - SAME_BEAT_SECS);
-            let downbeat = downbeats
-                .get(next)
-                .is_some_and(|&d| d <= time + SAME_BEAT_SECS);
-            Beat { time, downbeat }
-        })
-        .collect();
-    rhythm::mend_bars(&mut beats);
-    beats
 }
 
 #[cfg(test)]

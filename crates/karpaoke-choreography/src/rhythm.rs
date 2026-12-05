@@ -22,7 +22,7 @@
 //!   outside the groove needs to stand out less.
 
 use crate::analysis::{Analysis, Event};
-use crate::choreographer::Beat;
+use crate::meter::{Beat, GRID_SLACK_SECS, Grid, Place};
 use crate::phrase;
 
 /// The drums told apart by the analysis, and the joint each one moves.
@@ -32,10 +32,6 @@ const HEAD_DRUM: &str = "snare";
 /// drums apart.
 const WHOLE_DRUMS: &str = "drums";
 
-/// Each beat is cut in this many places: sixteenth notes in common time.
-const SLOTS_PER_BEAT: usize = 4;
-/// The beats in a bar, for a song too short to show its own.
-const USUAL_METER: usize = 4;
 /// A bar's groove is read from this many bars before it, or this many after.
 const GROOVE_REACH_BARS: usize = 4;
 /// With fewer bars than this to go by, nothing is called a groove.
@@ -65,16 +61,6 @@ const ENTRY_GAP_GROWTH: f32 = 1.5;
 /// Hits that go on for more than this many beats are the groove starting,
 /// not a few hits to bring it in.
 const ENTRY_MAX_BEATS: f32 = 3.0;
-/// How far, in seconds, the analysis can place a hit from where it belongs
-/// on the beat grid.
-const GRID_SLACK_SECS: f32 = 0.06;
-/// The length of a beat at some point in the song is the middle value of
-/// the gaps between this many beats either side, which rides over a beat
-/// the tracker put early or late.
-const TEMPO_REACH_BEATS: usize = 4;
-/// The beat length assumed for a song with too few beats to measure.
-const DEFAULT_BEAT_SECS: f32 = 0.5;
-
 /// The settings a reading depends on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Feel {
@@ -159,11 +145,7 @@ impl Rhythm {
         for place in places.iter().flatten().flatten() {
             active[place.bar] = true;
         }
-        let bar_starts: Vec<f32> = grid
-            .bars
-            .iter()
-            .map(|bar| beats[bar.first_beat].time)
-            .collect();
+        let bar_starts = grid.bar_starts();
         let phrase_starts = phrase::find(analysis, &bar_starts);
         // The last bar of each phrase: the one before the next begins.
         let mut phrase_ends = vec![false; grid.bars.len()];
@@ -243,169 +225,6 @@ impl Rhythm {
     /// The name of each drum that was read, in the order kick, snare.
     pub fn drums(&self) -> impl Iterator<Item = &'static str> {
         self.drums.iter().map(|(name, _)| *name)
-    }
-}
-
-/// Where a hit falls: its bar, and its place in the bar counted in
-/// quarters of a beat from the first beat.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Place {
-    bar: usize,
-    slot: usize,
-}
-
-/// A bar: the number of its first beat, and how many beats it has.
-#[derive(Clone, Copy, Debug)]
-struct Bar {
-    first_beat: usize,
-    beats: usize,
-}
-
-/// The beats of the song gathered into bars.
-struct Grid<'a> {
-    beats: &'a [Beat],
-    bars: Vec<Bar>,
-    /// The bar each beat is in. None before the first bar starts.
-    bar_of_beat: Vec<Option<usize>>,
-    /// Beats in most bars of the song.
-    meter: usize,
-}
-
-impl<'a> Grid<'a> {
-    fn new(beats: &'a [Beat]) -> Self {
-        let starts: Vec<usize> = (0..beats.len()).filter(|&i| beats[i].downbeat).collect();
-        let bars: Vec<Bar> = starts
-            .iter()
-            .enumerate()
-            .map(|(bar, &first_beat)| Bar {
-                first_beat,
-                beats: starts.get(bar + 1).copied().unwrap_or(beats.len()) - first_beat,
-            })
-            .collect();
-        let mut bar_of_beat = vec![None; beats.len()];
-        for (number, bar) in bars.iter().enumerate() {
-            bar_of_beat[bar.first_beat..bar.first_beat + bar.beats].fill(Some(number));
-        }
-        // The commonest length; the shorter of two equally common ones.
-        let lengths: Vec<usize> = bars.iter().map(|bar| bar.beats).collect();
-        let meter = usual_length(&lengths);
-        Self {
-            beats,
-            bars,
-            bar_of_beat,
-            meter,
-        }
-    }
-
-    /// Places in a bar of the usual length.
-    fn slots(&self) -> usize {
-        self.meter * SLOTS_PER_BEAT
-    }
-
-    /// Whether the bar has the usual number of beats. One that does not is
-    /// either a real change of metre or a slip of the beat tracker; either
-    /// way it has no place in a pattern.
-    fn is_regular(&self, bar: usize) -> bool {
-        self.bars[bar].beats == self.meter
-    }
-
-    /// The length of a beat around `time`, in seconds.
-    fn beat_secs(&self, time: f32) -> f32 {
-        let here = self.beats.partition_point(|beat| beat.time <= time);
-        let from = here.saturating_sub(TEMPO_REACH_BEATS + 1);
-        let to = (here + TEMPO_REACH_BEATS).min(self.beats.len());
-        let mut gaps: Vec<f32> = self.beats[from..to]
-            .windows(2)
-            .map(|pair| pair[1].time - pair[0].time)
-            .collect();
-        gaps.sort_by(f32::total_cmp);
-        gaps.get(gaps.len() / 2)
-            .copied()
-            .unwrap_or(DEFAULT_BEAT_SECS)
-    }
-
-    /// Where a hit at `time` falls, snapped to the nearest quarter of a
-    /// beat. None outside the bars.
-    fn place(&self, time: f32) -> Option<Place> {
-        let after = self
-            .beats
-            .partition_point(|beat| beat.time <= time + GRID_SLACK_SECS);
-        let mut beat = after.checked_sub(1)?;
-        let start = self.beats[beat].time;
-        let length = match self.beats.get(beat + 1) {
-            Some(next) => next.time - start,
-            None => self.beat_secs(time),
-        };
-        let into = ((time - start) / length.max(f32::EPSILON)).max(0.0);
-        let mut quarter = (into * SLOTS_PER_BEAT as f32).round() as usize;
-        if quarter >= SLOTS_PER_BEAT {
-            // Nearer the next beat than this one.
-            beat += 1;
-            quarter = 0;
-        }
-        let bar = (*self.bar_of_beat.get(beat)?)?;
-        Some(Place {
-            bar,
-            slot: (beat - self.bars[bar].first_beat) * SLOTS_PER_BEAT + quarter,
-        })
-    }
-
-    /// How much weight a place in the bar carries, from 0 for the first
-    /// beat down to 4 for a quarter of a beat.
-    fn level(&self, slot: usize) -> u8 {
-        let half_bar = self.slots() / 2;
-        if slot == 0 {
-            0
-        } else if self.meter.is_multiple_of(2) && slot == half_bar {
-            1
-        } else if slot.is_multiple_of(SLOTS_PER_BEAT) {
-            2
-        } else if slot.is_multiple_of(SLOTS_PER_BEAT / 2) {
-            3
-        } else {
-            4
-        }
-    }
-}
-
-/// The commonest of the bar lengths, in beats; the shorter of two equally
-/// common ones.
-fn usual_length(lengths: &[usize]) -> usize {
-    (1..=12)
-        .max_by_key(|&length| {
-            let count = lengths.iter().filter(|&&beats| beats == length).count();
-            (count, std::cmp::Reverse(length))
-        })
-        .filter(|length| lengths.contains(length))
-        .unwrap_or(USUAL_METER)
-}
-
-/// Put back together the bars the beat tracker cut in two.
-///
-/// Where it is unsure which beat starts the bar it sometimes marks both, and
-/// a bar of four comes out as a bar of one and a bar of three. Neighbouring
-/// short bars that together make exactly one bar of the usual length are
-/// that bar: the first keeps its mark and the rest lose theirs.
-pub(crate) fn mend_bars(beats: &mut [Beat]) {
-    let starts: Vec<usize> = (0..beats.len()).filter(|&i| beats[i].downbeat).collect();
-    let length = |bar: usize| starts.get(bar + 1).copied().unwrap_or(beats.len()) - starts[bar];
-    let lengths: Vec<usize> = (0..starts.len()).map(length).collect();
-    let meter = usual_length(&lengths);
-    let mut bar = 0;
-    while bar < starts.len() {
-        let mut total = lengths[bar];
-        let mut last = bar;
-        while total < meter && lengths.get(last + 1).is_some_and(|&next| next < meter) {
-            last += 1;
-            total += lengths[last];
-        }
-        if total == meter {
-            for &start in &starts[bar + 1..=last] {
-                beats[start].downbeat = false;
-            }
-            bar = last;
-        }
-        bar += 1;
     }
 }
 
@@ -663,22 +482,13 @@ fn find_entries(hits: &[f32], breath: f32, beat_secs: impl Fn(f32) -> f32) -> Ve
 mod tests {
     use super::*;
     use crate::analysis::testing::Song;
+    use crate::meter::testing::beats;
 
     const FEEL: Feel = Feel {
         hit_salience: 0.3,
         soft_hit: 0.6,
         entry_breath: 2.0,
     };
-
-    /// Two beats a second, four to the bar, so a bar every two seconds.
-    fn beats(seconds: u32) -> Vec<Beat> {
-        (0..seconds * 2)
-            .map(|i| Beat {
-                time: i as f32 * 0.5,
-                downbeat: i % 4 == 0,
-            })
-            .collect()
-    }
 
     /// The times of a drum pattern, given as places in the bar counted in
     /// beats, repeated over `bars` bars from bar `first`.
@@ -711,19 +521,6 @@ mod tests {
             .iter()
             .find(|hit| (hit.time - time).abs() < 0.001)
             .expect("a hit at that time")
-    }
-
-    #[test]
-    fn a_hit_is_given_its_place_in_the_bar() {
-        let beats = beats(8);
-        let grid = Grid::new(&beats);
-        assert_eq!(grid.meter, 4);
-        assert_eq!(grid.place(2.0), Some(Place { bar: 1, slot: 0 }));
-        // The "and" of the third beat of the first bar.
-        assert_eq!(grid.place(1.25), Some(Place { bar: 0, slot: 10 }));
-        // A little early or late is still the same place.
-        assert_eq!(grid.place(1.97), Some(Place { bar: 1, slot: 0 }));
-        assert_eq!(grid.place(2.04), Some(Place { bar: 1, slot: 0 }));
     }
 
     #[test]
@@ -872,29 +669,6 @@ mod tests {
         assert_eq!(at(tail, 5.0).kind, HitKind::Dropped);
         assert!(at(head, 5.5).is_played());
         assert!(!at(head, 5.5).accent);
-    }
-
-    #[test]
-    fn the_beat_is_measured_around_a_moment_and_rides_over_a_stray_one() {
-        let mut beats = beats(10);
-        assert_eq!(Grid::new(&beats).beat_secs(5.0), 0.5);
-        // One beat tracked late.
-        beats[10].time += 0.2;
-        assert_eq!(Grid::new(&beats).beat_secs(5.0), 0.5);
-    }
-
-    #[test]
-    fn a_bar_the_tracker_cut_in_two_is_put_back_together() {
-        let mut beats = beats(16);
-        // A second mark one beat into the third bar and two beats into the
-        // fifth.
-        beats[9].downbeat = true;
-        beats[18].downbeat = true;
-        // And a real bar of three: nothing next to it to make it whole.
-        beats.remove(27);
-        mend_bars(&mut beats);
-        let marked: Vec<usize> = (0..beats.len()).filter(|&i| beats[i].downbeat).collect();
-        assert_eq!(marked, [0, 4, 8, 12, 16, 20, 24, 27]);
     }
 
     #[test]
