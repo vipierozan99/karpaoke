@@ -221,9 +221,24 @@ limits in use. Over the test songs, fitting keeps as much of each move as
 commanding it on time does, and lands it on time where the tail would
 otherwise be 50 to 110 ms late on a motor of 100 to 200 travels/s².
 
-Style values tuned to the default servo today (`tail_flap_length`,
-`head_fastest`) are to come from the limits instead, so that moves are long
-enough for the motor to make in full.
+The choreographer knows the limits too (built):
+
+- **Move lengths:** a flap or a nod is held as long as the style says, or
+  as long as the motor takes to make it, whichever is longer, and snare hits
+  closer than the time to nod and come back are shared with the tail. With
+  the default servo nothing changes.
+- **Joints that cannot move at once:** a joint gives way to one before it
+  in mouth, head, tail order, so a tail on the head's motor keeps still
+  while the head is out.
+- **Hold:** a singing head with a hold limit is held out for the limit,
+  rests just under half its travel for half as long, and turns out again
+  while the singing lasts. A first pass: it does not yet wait for a phrase
+  to end, or pass the singing to another fish.
+
+On the test songs, a motor of 4 travels/s and 100 travels/s² or better makes
+95 to 99% of every move this way, on time. Slower ones lose most where the
+hits come close together, which longer moves cannot help; dancing such a
+passage at half time could.
 
 **Timing.** The frames as they are suit hardware: 10 ms steps, 200 ms
 ahead, sent every 50 ms. Each step is sent four times, so a lost batch
@@ -573,8 +588,9 @@ daemon.
        delay (done).
     3. Fitted paths (done): the daemon fits each joint's path to the
        limits, so moves start early and land on time.
-    4. The choreographer reads the limits: move lengths, joints that cannot
-       move at once, and how long a joint may be held out.
+    4. The choreographer reads the limits (done, first pass): move lengths,
+       joints that cannot move at once, and how long the head may be held
+       out.
     5. The device output in the daemon and the `karpaoke-wire` crate,
        tested against a pretend device on a virtual serial port.
     6. The firmware's core (buffer, interpolation, safety limiter,

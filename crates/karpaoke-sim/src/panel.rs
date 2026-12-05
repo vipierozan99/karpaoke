@@ -198,6 +198,17 @@ fn draw_joints(ui: &mut egui::Ui, rig: &mut Rig, following: bool) {
                     "full travel in {:.0} ms",
                     servo.limits.time_for(1.0) * 1000.0
                 ));
+                // How long the joint may be held past half its travel, as a
+                // DC motor against its spring would need.
+                let mut limited = servo.limits.max_hold.is_some();
+                let mut hold = servo.limits.max_hold.unwrap_or(10.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut limited, "hold limit");
+                    if limited {
+                        ui.add(egui::Slider::new(&mut hold, 1.0..=60.0).suffix(" s"));
+                    }
+                });
+                servo.limits.max_hold = limited.then_some(hold);
             });
         });
         ui.separator();

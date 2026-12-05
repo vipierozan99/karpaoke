@@ -161,6 +161,9 @@ pub fn exchange(mut link: ResMut<Link>, mut audio: ResMut<AudioPanel>, mut rig: 
     }
     if let Some(choreographer) = &mut song.choreographer {
         choreographer.style = show.style;
+        if choreographer.limits != show.limits {
+            choreographer.limits.clone_from(&show.limits);
+        }
         if choreographer.cast() != show.cast.as_slice() && !show.cast.is_empty() {
             choreographer.set_cast(show.cast.clone());
         }

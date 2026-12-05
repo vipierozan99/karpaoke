@@ -85,6 +85,7 @@ impl Stage {
         self.song = song.map(|(song, analysis)| {
             let mut choreographer = Choreographer::new(analysis, self.saved.fish_count);
             choreographer.style = self.saved.style;
+            choreographer.limits.clone_from(&self.limits);
             (song, choreographer)
         });
         self.place = None;
@@ -105,6 +106,9 @@ impl Stage {
             info!("Moving the fish within {limits:?}.");
         } else {
             info!("No client has limits; moving the fish freely.");
+        }
+        if let Some((_, choreographer)) = &mut self.song {
+            choreographer.limits.clone_from(&limits);
         }
         self.limits = limits;
         self.version += 1;

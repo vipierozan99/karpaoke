@@ -203,6 +203,14 @@ pub fn step_actuators(
         if choreographer.fish_count() != rig.fish_count && song.followed.is_none() {
             choreographer.cast_automatically(rig.fish_count);
         }
+        // Playing here, the fish move within their own motors' limits; the
+        // daemon's songs within the show's.
+        if song.followed.is_none() {
+            let limits = Some(rig.limits());
+            if choreographer.limits != limits {
+                choreographer.limits = limits;
+            }
+        }
         let advancing = song.player.is_playing();
         rig.follow_song
             .then_some((song.player.heard_secs(), advancing, choreographer))

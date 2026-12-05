@@ -24,10 +24,15 @@
 //! changes at the start of a phrase, where the song changes, so a chorus
 //! comes in big at once. Singing is not scaled: a fish sings out whatever
 //! the section.
+//!
+//! Within the motors' limits, if they are known, the moves are long enough
+//! for the motors to make in full, a joint gives way to one it cannot move
+//! at the same time as, and a head is not held out longer than its motor
+//! may hold it.
 
 use std::collections::HashMap;
 
-use karpaoke_core::Joint;
+use karpaoke_core::{Joint, Limits};
 
 use crate::analysis::{Analysis, Part, level_at};
 use crate::cast::{self, Role};
@@ -45,9 +50,17 @@ const PULSE_SHARE: f32 = 0.6;
 /// way up the song's phrases from the thinnest, not against the fullest, so
 /// one short burst does not make the rest of the song look thin.
 const FULLEST_SHARE: f32 = 0.9;
+/// Where a head held out as long as its motor may hold it rests, below the
+/// half of its travel past which the hold counts.
+const HOLD_REST: f32 = 0.4;
+/// How long it rests before it turns out again, as a share of the hold.
+const HOLD_REST_SHARE: f32 = 0.5;
+
 pub struct Choreographer {
     analysis: Analysis,
     pub style: Style,
+    /// What the motors can do, if known.
+    pub limits: Option<Limits>,
     /// One role per fish. Change it with [`Choreographer::set_cast`].
     cast: Vec<Role>,
     beats: Vec<Beat>,
@@ -70,6 +83,11 @@ pub struct Choreographer {
     intensities: Vec<f32>,
     /// When each bar starts, in seconds.
     bars: Vec<f32>,
+    /// For each fish, the stretches it sings through, head out, as (start,
+    /// end) in seconds, in order. Worked out for the cast and the head's
+    /// timing in `stretches_for`; None after the cast changes.
+    stretches: Vec<Vec<(f32, f32)>>,
+    stretches_for: Option<(f32, f32)>,
 }
 
 impl Choreographer {
@@ -92,8 +110,11 @@ impl Choreographer {
             bars: Grid::new(&beats).bar_starts(),
             analysis,
             style: Style::default(),
+            limits: None,
             cast,
             beats,
+            stretches: Vec::new(),
+            stretches_for: None,
         }
     }
 
@@ -117,11 +138,13 @@ impl Choreographer {
 
     pub fn set_cast(&mut self, cast: Vec<Role>) {
         self.cast = cast;
+        self.stretches_for = None;
     }
 
     /// Cast `fish_count` fish automatically, replacing the current roles.
     pub fn cast_automatically(&mut self, fish_count: usize) {
         self.cast = cast::auto(&self.analysis, fish_count);
+        self.stretches_for = None;
     }
 
     /// Where `joint` of fish number `fish` should be `time` seconds into the
@@ -134,12 +157,65 @@ impl Choreographer {
         self.refresh_highlights();
         self.refresh_voices();
         self.refresh_rhythm();
-        let position = match joint {
+        self.refresh_stretches();
+        // A joint gives way to one before it in [`Joint::ALL`] that its
+        // motor cannot move at the same time: singing comes first.
+        let gives_way = self.limits.as_ref().is_some_and(|limits| {
+            Joint::ALL
+                .iter()
+                .take_while(|&&other| other != joint)
+                .any(|&other| {
+                    limits.exclusive(other, joint) && self.wanted(fish, other, time) > 0.0
+                })
+        });
+        if gives_way {
+            return 0.0;
+        }
+        self.wanted(fish, joint, time).clamp(0.0, 1.0)
+    }
+
+    /// Where `joint` would go, if nothing else had a say.
+    fn wanted(&self, fish: usize, joint: Joint, time: f32) -> f32 {
+        match joint {
             Joint::Mouth => self.mouth(fish, time),
             Joint::Head => self.head(fish, time),
             Joint::Tail => self.tail(fish, time),
-        };
-        position.clamp(0.0, 1.0)
+        }
+    }
+
+    /// Seconds for `joint`'s motor to move `size` of its travel, or zero if
+    /// its limits are not known.
+    fn time_for(&self, joint: Joint, size: f32) -> f32 {
+        self.limits
+            .as_ref()
+            .map_or(0.0, |limits| limits.joint(joint).time_for(size))
+    }
+
+    /// How long a nod is held: as the style says, or long enough for the
+    /// head to make it, whichever is longer.
+    fn nod_length(&self) -> f32 {
+        let style = &self.style;
+        style
+            .head_nod_length
+            .max(self.time_for(Joint::Head, style.head_nod))
+    }
+
+    /// Snare hits closer than this are too fast for the head: as the style
+    /// says, or the time to nod and come back, whichever is longer.
+    fn head_fastest(&self) -> f32 {
+        let style = &self.style;
+        style
+            .head_fastest
+            .max(2.0 * self.time_for(Joint::Head, style.head_nod))
+    }
+
+    /// How long a flap is held: as the style says, or long enough for the
+    /// tail to make it, whichever is longer.
+    fn flap_length(&self) -> f32 {
+        let style = &self.style;
+        style
+            .tail_flap_length
+            .max(self.time_for(Joint::Tail, style.tail_flap))
     }
 
     /// The part fish number `fish` is singing at `time`, if it is singing.
@@ -196,17 +272,21 @@ impl Choreographer {
 
     fn head(&self, fish: usize, time: f32) -> f32 {
         let style = &self.style;
+        let nod_length = self.nod_length();
         let beat = self
             .beat_before(time)
-            .filter(|(_, beat)| time - beat.time < style.head_nod_length);
+            .filter(|(_, beat)| time - beat.time < nod_length);
         let highlight = beat.map_or(0.0, |(index, _)| self.highlights[index]);
 
         if self.singing(fish, time).is_some() {
-            let out = if self.spotlight(time) == Some(fish) {
+            let mut out = if self.spotlight(time) == Some(fish) {
                 1.0
             } else {
                 style.head_support
             };
+            if self.resting_from_hold(fish, time) {
+                out = out.min(HOLD_REST);
+            }
             // Turned out to sing, it still marks the song's highlights: a
             // dip back towards the plaque, as deep as the highlight is big.
             return out * (1.0 - style.head_bump * highlight);
@@ -224,7 +304,7 @@ impl Choreographer {
         };
         // A run of fast hits is shared with the tail: the head takes the
         // first, the third and so on.
-        let hit = pulse(snare, time, style.head_nod_length, |index| {
+        let hit = pulse(snare, time, nod_length, |index| {
             self.place_in_run(snare, index).is_multiple_of(2)
                 && self.joins(fish, Joint::Head, &snare[index])
         });
@@ -245,7 +325,7 @@ impl Choreographer {
         let mut place = 0;
         let mut later = hits[index].time;
         for earlier in hits[..index].iter().rev().filter(|hit| hit.is_played()) {
-            if later - earlier.time >= self.style.head_fastest {
+            if later - earlier.time >= self.head_fastest() {
                 break;
             }
             place += 1;
@@ -256,7 +336,7 @@ impl Choreographer {
 
     fn tail(&self, fish: usize, time: f32) -> f32 {
         let style = &self.style;
-        let length = style.tail_flap_length;
+        let length = self.flap_length();
         // A singing fish keeps its tail quiet.
         let reach = if self.singing(fish, time).is_some() {
             style.tail_flap_singing
@@ -404,6 +484,61 @@ impl Choreographer {
     }
 
     /// Smooth the voices again if the style has changed.
+    /// Whether fish number `fish`, singing at `time`, has held its head out
+    /// as long as its motor may, and is resting it. It holds for the limit,
+    /// rests for a share of it, and turns out again, for as long as it
+    /// sings.
+    fn resting_from_hold(&self, fish: usize, time: f32) -> bool {
+        let Some(hold) = self
+            .limits
+            .as_ref()
+            .and_then(|limits| limits.joint(Joint::Head).max_hold)
+            .filter(|&hold| hold > 0.0)
+        else {
+            return false;
+        };
+        let Some(&(start, _)) = self.stretches.get(fish).and_then(|stretches| {
+            let next = stretches.partition_point(|&(_, end)| end < time);
+            stretches.get(next).filter(|&&(start, _)| start <= time)
+        }) else {
+            return false;
+        };
+        (time - start) % (hold * (1.0 + HOLD_REST_SHARE)) >= hold
+    }
+
+    /// Work out again the stretches each fish sings through, if the cast or
+    /// the head's timing has changed.
+    fn refresh_stretches(&mut self) {
+        let timing = (self.style.head_turn_early, self.style.head_linger);
+        if self.stretches_for == Some(timing) {
+            return;
+        }
+        let (early, linger) = timing;
+        self.stretches = self
+            .cast
+            .iter()
+            .map(|role| {
+                let mut spans: Vec<(f32, f32)> = role
+                    .sings
+                    .iter()
+                    .filter_map(|name| self.part(name))
+                    .flat_map(|part| part.spans.iter())
+                    .map(|&(start, end)| (start - early, end + linger))
+                    .collect();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut merged: Vec<(f32, f32)> = Vec::new();
+                for (start, end) in spans {
+                    match merged.last_mut() {
+                        Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                        _ => merged.push((start, end)),
+                    }
+                }
+                merged
+            })
+            .collect();
+        self.stretches_for = Some(timing);
+    }
+
     fn refresh_voices(&mut self) {
         let smoothing = self.style.mouth_smoothing;
         if self.voices_smoothing == smoothing {
@@ -525,6 +660,63 @@ mod tests {
         fish.style.soft_hit = 1.0;
         fish.style.section_dynamics = 0.0;
         fish
+    }
+
+    /// Every joint as fast as `max_speed`, and quick to get there.
+    fn limits(max_speed: f32) -> Limits {
+        Limits {
+            joints: [karpaoke_core::JointLimits {
+                max_speed,
+                max_accel: 1000.0,
+                max_hold: None,
+            }; 3],
+            exclusive: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_slow_tail_holds_its_flaps_long_enough_to_make_them() {
+        // Kicks every half second; a flap is held for 0.18 s.
+        let mut fish = solo();
+        assert!(fish.target(0, Joint::Tail, 0.5) > 0.5);
+        assert_eq!(fish.target(0, Joint::Tail, 0.75), 0.0);
+        // At two travels a second a flap takes half a second, so it is held
+        // until the next kick is on its way.
+        fish.limits = Some(limits(2.0));
+        assert!(fish.target(0, Joint::Tail, 0.75) > 0.5);
+        assert_eq!(fish.target(0, Joint::Tail, 0.95), 0.0);
+        // A fast one changes nothing.
+        fish.limits = Some(limits(20.0));
+        assert_eq!(fish.target(0, Joint::Tail, 0.75), 0.0);
+    }
+
+    #[test]
+    fn a_tail_on_the_heads_motor_keeps_still_while_the_head_is_out() {
+        let mut fish = solo();
+        // Singing, it still flaps a little on the kick.
+        assert!(fish.target(0, Joint::Head, 3.0) > 0.5);
+        assert!(fish.target(0, Joint::Tail, 3.0) > 0.0);
+        let mut shared = limits(20.0);
+        shared.exclusive.push([Joint::Tail, Joint::Head]);
+        fish.limits = Some(shared);
+        assert!(fish.target(0, Joint::Head, 3.0) > 0.5);
+        assert_eq!(fish.target(0, Joint::Tail, 3.0), 0.0);
+        // Dancing, with the head at rest between nods, it flaps.
+        assert!(fish.target(0, Joint::Tail, 6.0) > 0.0);
+    }
+
+    #[test]
+    fn a_head_held_out_as_long_as_it_may_rests_and_turns_out_again() {
+        let mut fish = solo();
+        let mut held = limits(20.0);
+        held.joints[Joint::Head.index()].max_hold = Some(0.5);
+        fish.limits = Some(held);
+        // The voice sings from 2 s to 4 s; the head turns out at 1.75 s.
+        let start = 2.0 - fish.style.head_turn_early;
+        assert!(fish.target(0, Joint::Head, start + 0.1) > 0.5);
+        let resting = fish.target(0, Joint::Head, start + 0.6);
+        assert!(resting > 0.0 && resting <= HOLD_REST, "got {resting}");
+        assert!(fish.target(0, Joint::Head, start + 0.8) > 0.5);
     }
 
     #[test]

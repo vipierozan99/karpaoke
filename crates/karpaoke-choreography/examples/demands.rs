@@ -5,8 +5,9 @@
 //! each has before the target turns back, how long a joint is held away
 //! from rest, how often the head and tail of one fish are out at once, and
 //! how much of each move a joint with a given top speed and acceleration
-//! would make: commanded on time, and with its path fitted to its limits
-//! as the daemon does.
+//! would make: commanded on time; with its path fitted to its limits as
+//! the daemon does; and fitted, with the choreographer also knowing the
+//! limits, so that it holds each move long enough for the motor.
 //!
 //! ```text
 //! cargo run --release -p karpaoke-choreography --example demands -- [--fish N] [analysis.json ...]
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use karpaoke_choreography::{Analysis, Choreographer};
-use karpaoke_core::{Joint, JointLimits};
+use karpaoke_core::{Joint, JointLimits, Limits};
 
 /// The daemon's step, in seconds.
 const STEP: f32 = 0.01;
@@ -109,6 +110,7 @@ fn cached_analyses() -> Vec<PathBuf> {
 struct Song {
     title: String,
     duration: f32,
+    analysis: Analysis,
     /// For each fish, for each joint, the target at every step.
     targets: Vec<[Vec<f32>; Joint::COUNT]>,
 }
@@ -126,7 +128,7 @@ impl Song {
             }
         };
         let duration = analysis.duration;
-        let mut choreographer = Choreographer::new(analysis, fish);
+        let mut choreographer = Choreographer::new(analysis.clone(), fish);
         let steps = (duration / STEP) as usize;
         let targets = (0..fish)
             .map(|f| {
@@ -140,8 +142,27 @@ impl Song {
         Some(Self {
             title: title(path),
             duration,
+            analysis,
             targets,
         })
+    }
+
+    /// Each fish's targets for `joint` with the choreographer knowing that
+    /// every joint moves within `limits`.
+    fn targets_within(&self, joint: Joint, limits: JointLimits) -> Vec<Vec<f32>> {
+        let mut choreographer = Choreographer::new(self.analysis.clone(), self.targets.len());
+        choreographer.limits = Some(Limits {
+            joints: [limits; Joint::COUNT],
+            exclusive: Vec::new(),
+        });
+        let steps = self.targets.first().map_or(0, |fish| fish[0].len());
+        (0..self.targets.len())
+            .map(|fish| {
+                (0..steps)
+                    .map(|i| choreographer.target(fish, joint, i as f32 * STEP))
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -510,19 +531,12 @@ fn together_table(out: &mut String, songs: &[Song]) {
 }
 
 fn rig_table(out: &mut String, songs: &[Song], joint: Joint) {
-    let series: Vec<(&[f32], Vec<Move>)> = songs
-        .iter()
-        .flat_map(|song| &song.targets)
-        .map(|fish| {
-            let targets = fish[joint.index()].as_slice();
-            (targets, moves(targets))
-        })
-        .collect();
     let _ = writeln!(
         out,
-        "{}: average share of each move made, commanded on time and with the\n\
-         path fitted to the limits, and the median time after the target\n\
-         arrives that the joint commanded on time gets within a tenth.\n\
+        "{}: average share of each move made: commanded on time / fitted to\n\
+         the limits / fitted, with the choreography knowing the limits; and\n\
+         the median time after the target arrives that the joint commanded\n\
+         on time gets within a tenth (fitted, it is there on time).\n\
          Rows: top speed (travels/s); columns: acceleration (travels/s²).",
         joint.name()
     );
@@ -533,38 +547,63 @@ fn rig_table(out: &mut String, songs: &[Song], joint: Joint) {
         } else {
             format!("{accel:.0}")
         };
-        let _ = write!(out, " {label:>15}");
+        let _ = write!(out, " {label:>19}");
     }
     let _ = writeln!(out);
     for speed in SPEEDS {
         let _ = write!(out, "{speed:>8.1}");
         for accel in ACCELS {
-            let joint = limits(speed, accel);
-            let mut shares = Vec::new();
-            let mut fitted_shares = Vec::new();
-            let mut lates = Vec::new();
-            for (targets, steps) in &series {
-                let positions = follow(targets, &joint);
-                let fitted = karpaoke_actuator::fit(targets, &joint, STEP);
-                for &step in steps {
-                    let (share, late) = made(step, &positions);
-                    shares.push(share);
-                    lates.extend(late);
-                    fitted_shares.push(made(step, &fitted).0);
-                }
-            }
-            let mean = |shares: &[f32]| shares.iter().sum::<f32>() / shares.len().max(1) as f32;
-            let late = percentile(&sorted(lates), 0.5) * 1000.0;
-            let _ = write!(
-                out,
-                " {:>3.0}/{:>3.0}% {late:>3.0}ms",
-                mean(&shares) * 100.0,
-                mean(&fitted_shares) * 100.0
-            );
+            let cell = rig_cell(songs, joint, limits(speed, accel));
+            let _ = write!(out, " {cell}");
         }
         let _ = writeln!(out);
     }
     let _ = writeln!(out);
+}
+
+/// One cell of [`rig_table`], worked out song by song on every core.
+fn rig_cell(songs: &[Song], joint: Joint, limits: JointLimits) -> String {
+    let per_song: Vec<[Vec<f32>; 4]> = std::thread::scope(|scope| {
+        let handles: Vec<_> = songs
+            .iter()
+            .map(|song| scope.spawn(move || song_shares(song, joint, limits)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("no panics"))
+            .collect()
+    });
+    let all = |k: usize| -> Vec<f32> { per_song.iter().flat_map(|s| s[k].clone()).collect() };
+    let mean = |values: Vec<f32>| values.iter().sum::<f32>() / values.len().max(1) as f32 * 100.0;
+    let late = percentile(&sorted(all(3)), 0.5) * 1000.0;
+    format!(
+        "{:>3.0}/{:>3.0}/{:>3.0}% {late:>3.0}ms",
+        mean(all(0)),
+        mean(all(1)),
+        mean(all(2))
+    )
+}
+
+/// For one song's moves of `joint`: the share made commanded on time,
+/// fitted, and fitted with the choreography knowing `limits`, and how late
+/// the joint commanded on time is.
+fn song_shares(song: &Song, joint: Joint, limits: JointLimits) -> [Vec<f32>; 4] {
+    let mut shares: [Vec<f32>; 4] = Default::default();
+    let within = song.targets_within(joint, limits);
+    for (fish, targets_within) in song.targets.iter().zip(&within) {
+        let targets = &fish[joint.index()];
+        let positions = follow(targets, &limits);
+        let fitted = karpaoke_actuator::fit(targets, &limits, STEP);
+        let fitted_within = karpaoke_actuator::fit(targets_within, &limits, STEP);
+        for step in moves(targets) {
+            let (share, late) = made(step, &positions);
+            shares[0].push(share);
+            shares[1].push(made(step, &fitted).0);
+            shares[2].push(made(step, &fitted_within).0);
+            shares[3].extend(late);
+        }
+    }
+    shares
 }
 
 #[cfg(test)]
