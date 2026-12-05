@@ -190,6 +190,23 @@ where it is or set `worker` under `[analysis]` in the settings. Only one daemon
 can run at a time: stop the service (`systemctl --user stop karpaoke-daemon`)
 before running one with `cargo run`.
 
+The daemon puts a fish in the system tray: in colour while the fish perform,
+faded otherwise. Its menu says what the daemon is following and doing, turns
+recording of new songs on and off (until the daemon next starts), opens the
+simulator (once its desktop entry is installed) and stops the daemon. KDE
+shows it as is. GNOME needs the AppIndicator extension, which installs
+without root or logging out:
+
+```sh
+gdbus call --session --dest org.gnome.Shell.Extensions \
+  --object-path /org/gnome/Shell/Extensions \
+  --method org.gnome.Shell.Extensions.InstallRemoteExtension \
+  appindicatorsupport@rgcjonas.gmail.com
+```
+
+The icon appears as soon as the extension is on; the daemon need not restart.
+Set `tray = false` in the settings to go without it.
+
 ### Tests and checks
 
 ```sh

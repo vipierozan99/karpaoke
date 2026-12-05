@@ -22,6 +22,7 @@ mod server;
 mod sound;
 mod stage;
 mod status;
+mod tray;
 
 use std::fs;
 use std::io::IsTerminal;
@@ -44,6 +45,7 @@ use mpris::Player;
 use perform::Performance;
 use record::Recorder;
 use stage::Stage;
+use tray::{Doing, TrayIcon};
 
 /// How long to wait before looking again for a player that is not running.
 const PLAYER_RETRY: Duration = Duration::from_secs(2);
@@ -102,6 +104,17 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Could not listen for signal {signal}: {e}"))?;
     }
 
+    // Turned on and off from the tray, if there is one.
+    let recording = Arc::new(AtomicBool::new(config.recording.enabled));
+    let tray = config
+        .tray
+        .then(|| TrayIcon::start(Arc::clone(&recording), Arc::clone(&stop)))
+        .flatten();
+    let waiting = tray::Status {
+        player: tray::Following::WaitingFor(config.player.clone()),
+        ..tray::Status::default()
+    };
+
     let socket = karpaoke_link::socket_path();
     let stage = Arc::new(Mutex::new(Stage::new(stage::usual_saved_path())));
     server::start(&socket, Arc::clone(&stage), Arc::clone(&stop))?;
@@ -115,6 +128,9 @@ fn run() -> Result<(), String> {
         let found = Player::find(&connection, &config.player)
             .map_err(|e| format!("Could not list the players on the session bus: {e}"))?;
         let Some(player) = found else {
+            if let Some(tray) = &tray {
+                tray.show(&waiting);
+            }
             if !waiting_said {
                 info!("Waiting for a player named like \"{}\".", config.player);
                 waiting_said = true;
@@ -131,6 +147,8 @@ fn run() -> Result<(), String> {
             started,
             clock_base,
             stage: &stage,
+            recording: &recording,
+            tray: tray.as_ref(),
             stop: &stop,
         };
         if follow(&now) {
@@ -142,6 +160,9 @@ fn run() -> Result<(), String> {
         analyser.stop();
     }
     server::close(&socket);
+    if let Some(tray) = tray {
+        tray.stop();
+    }
     info!("Stopped.");
     Ok(())
 }
@@ -166,6 +187,9 @@ struct Following<'a> {
     /// `started` on the clock shared with clients.
     clock_base: f64,
     stage: &'a Mutex<Stage>,
+    /// Whether to record new songs.
+    recording: &'a AtomicBool,
+    tray: Option<&'a TrayIcon>,
     stop: &'a AtomicBool,
 }
 
@@ -180,6 +204,8 @@ fn follow(now: &Following) -> bool {
         started,
         clock_base,
         stage,
+        recording,
+        tray,
         stop,
     } = *now;
     let mut listener = Listener::new(config.recording);
@@ -215,7 +241,8 @@ fn follow(now: &Following) -> bool {
         for event in listener.observe(&seen) {
             match event {
                 Event::Started(track) => {
-                    recorder = start(&track, player, config, cache, seen.position)
+                    let record = recording.load(Ordering::Relaxed);
+                    recorder = start(&track, player, record, cache, seen.position)
                         .map(|recorder| (recorder, seen.position));
                 }
                 Event::Ended {
@@ -243,10 +270,29 @@ fn follow(now: &Following) -> bool {
         let performance = performing
             .as_ref()
             .and_then(|(_, performance)| performance.as_ref());
-        stage_it(stage, performance, &seen, clock_base);
+        let on_stage = stage_it(stage, performance, &seen, clock_base);
+        if let Some(tray) = tray {
+            let doing = if recorder.is_some() {
+                Doing::Recording
+            } else if let Some(by_sound) = on_stage {
+                Doing::Performing { by_sound }
+            } else if seen.playing && seen.track.is_some() {
+                Doing::Listening
+            } else {
+                Doing::Nothing
+            };
+            tray.show(&tray::Status {
+                player: tray::Following::Player(player.name.clone()),
+                song: seen
+                    .track
+                    .as_ref()
+                    .map(|track| format!("{} - {}", track.artist, track.title)),
+                doing,
+            });
+        }
         nap(poll, stop);
     }
-    stage_it(stage, None, &seen_nothing(), clock_base);
+    let _ = stage_it(stage, None, &seen_nothing(), clock_base);
     // A song was still playing: its listen is not whole.
     if let Some((recorder, _)) = recorder {
         info!("Dropped the recording in progress.");
@@ -255,8 +301,14 @@ fn follow(now: &Following) -> bool {
     gone
 }
 
-/// Put the song being performed, if any, on the stage, at its place.
-fn stage_it(stage: &Mutex<Stage>, performance: Option<&Performance>, seen: &Seen, clock_base: f64) {
+/// Put the song being performed, if any, on the stage, at its place. Gives,
+/// if a song is on stage, whether its place was found by its sound.
+fn stage_it(
+    stage: &Mutex<Stage>,
+    performance: Option<&Performance>,
+    seen: &Seen,
+    clock_base: f64,
+) -> Option<bool> {
     let mut stage = stage.lock().unwrap_or_else(PoisonError::into_inner);
     let wanted = performance.map(|performance| performance.directory.as_path());
     if stage.song().map(|song| song.directory.as_path()) != wanted {
@@ -271,7 +323,7 @@ fn stage_it(stage: &Mutex<Stage>, performance: Option<&Performance>, seen: &Seen
         }
         stage.set_song(song);
     }
-    stage.set_place(performance.map(|performance| {
+    let place = performance.map(|performance| {
         let place = performance.place(seen);
         stage::Place {
             position: place.position,
@@ -279,7 +331,11 @@ fn stage_it(stage: &Mutex<Stage>, performance: Option<&Performance>, seen: &Seen
             playing: seen.playing,
             by_sound: place.by_sound,
         }
-    }));
+    });
+    stage.set_place(place);
+    place
+        .filter(|_| stage.song().is_some())
+        .map(|place| place.by_sound)
 }
 
 /// A report of nothing playing.
@@ -336,7 +392,7 @@ fn perform(
 fn start(
     track: &Track,
     player: &Player,
-    config: &Config,
+    record: bool,
     cache: &Path,
     position: f32,
 ) -> Option<Recorder> {
@@ -347,7 +403,7 @@ fn start(
         info!("{name}: heard before.");
         return None;
     }
-    if !config.recording.enabled {
+    if !record {
         info!("{name}: new, and recording is turned off.");
         return None;
     }

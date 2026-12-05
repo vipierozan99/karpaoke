@@ -19,6 +19,8 @@ pub struct Config {
     /// How much the daemon says: `error`, `warn`, `info`, `debug` or
     /// `trace`. The `RUST_LOG` environment variable overrides it.
     pub log_level: String,
+    /// Show an icon in the system tray, with a menu to control the daemon.
+    pub tray: bool,
     pub recording: Recording,
     pub analysis: Analysis,
 }
@@ -66,6 +68,7 @@ impl Default for Config {
             player: "spotify".into(),
             poll_secs: 0.1,
             log_level: "info".into(),
+            tray: true,
             recording: Recording::default(),
             analysis: Analysis::default(),
         }

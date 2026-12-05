@@ -12,8 +12,14 @@ poll_secs = 0.1
 # environment variable overrides this.
 log_level = "info"
 
+# Show an icon in the system tray, with a menu to turn recording on and off,
+# open the simulator and stop the daemon. GNOME shows tray icons only with
+# the AppIndicator extension.
+tray = true
+
 [recording]
-# Record each song the first time it is heard, so it can be analysed.
+# Record each song the first time it is heard, so it can be analysed. The
+# tray menu can turn it on and off until the daemon next starts.
 enabled = true
 # A listen is whole when it started within this many seconds of the start of
 # the song and reached within this many seconds of its end.
