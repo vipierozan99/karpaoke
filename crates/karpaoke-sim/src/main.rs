@@ -7,6 +7,7 @@
 mod audio;
 mod camera;
 mod fish;
+mod icon;
 mod panel;
 mod rig;
 mod timeline;
@@ -19,6 +20,9 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Karpaoke".into(),
+                // The Wayland app ID and X11 class: GNOME and other Wayland
+                // desktops find the icon through `karpaoke.desktop`.
+                name: Some("karpaoke".into()),
                 ..default()
             }),
             ..default()
@@ -41,6 +45,7 @@ fn main() {
                 (rig::step_actuators, fish::sync_fish, fish::pose_joints).chain(),
                 camera::orbit,
                 camera::fit_scene,
+                icon::set,
             ),
         )
         .add_systems(

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Karpaoke
+Comment=Singing fish simulator
+# install.sh fills in the checkout. GLib ignores an entry whose program is
+# not on PATH, and GNOME then never matches the window to it.
+Exec=sh -c "cd @REPO@ && exec cargo run -p karpaoke-sim"
+Icon=karpaoke
+StartupWMClass=karpaoke
+Categories=AudioVideo;Audio;

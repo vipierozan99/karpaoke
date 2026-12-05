@@ -3391,11 +3391,13 @@ dependencies = [
  "bevy_egui",
  "cpal",
  "egui_plot",
+ "image",
  "karpaoke-actuator",
  "karpaoke-choreography",
  "karpaoke-core",
  "rfd",
  "symphonia",
+ "winit",
 ]
 
 [[package]]

@@ -14,3 +14,5 @@ cpal.workspace = true
 rfd.workspace = true
 symphonia.workspace = true
 egui_plot.workspace = true
+image.workspace = true
+winit.workspace = true
