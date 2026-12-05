@@ -5,7 +5,8 @@
 //! each has before the target turns back, how long a joint is held away
 //! from rest, how often the head and tail of one fish are out at once, and
 //! how much of each move a joint with a given top speed and acceleration
-//! would make.
+//! would make: commanded on time, and with its path fitted to its limits
+//! as the daemon does.
 //!
 //! ```text
 //! cargo run --release -p karpaoke-choreography --example demands -- [--fish N] [analysis.json ...]
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use karpaoke_choreography::{Analysis, Choreographer};
-use karpaoke_core::Joint;
+use karpaoke_core::{Joint, JointLimits};
 
 /// The daemon's step, in seconds.
 const STEP: f32 = 0.01;
@@ -259,10 +260,18 @@ fn moves(targets: &[f32]) -> Vec<Move> {
         .collect()
 }
 
-/// Where a joint with top speed `speed` and acceleration `accel` is at each
-/// step, chasing `targets` as fast as it can without overshooting. It is
-/// commanded on time; its delay is left to the lead.
-fn follow(targets: &[f32], speed: f32, accel: f32) -> Vec<f32> {
+fn limits(max_speed: f32, max_accel: f32) -> JointLimits {
+    JointLimits {
+        max_speed,
+        max_accel,
+        max_hold: None,
+    }
+}
+
+/// Where a joint with `limits` is at each step, chasing `targets` as fast as
+/// it can without overshooting. It is commanded on time; its delay is left
+/// to the lead.
+fn follow(targets: &[f32], limits: &JointLimits) -> Vec<f32> {
     let dt = STEP / SUBSTEPS as f32;
     let mut position = targets.first().copied().unwrap_or_default();
     let mut velocity = 0.0_f32;
@@ -270,13 +279,8 @@ fn follow(targets: &[f32], speed: f32, accel: f32) -> Vec<f32> {
         .iter()
         .map(|&target| {
             for _ in 0..SUBSTEPS {
-                let error = target - position;
-                let wanted = error.signum()
-                    * speed
-                        .min((2.0 * accel * error.abs()).sqrt())
-                        .min(error.abs() / dt);
-                velocity += (wanted - velocity).clamp(-accel * dt, accel * dt);
-                position = (position + velocity * dt).clamp(0.0, 1.0);
+                (position, velocity) =
+                    karpaoke_actuator::chase(position, velocity, target, limits, dt);
             }
             position
         })
@@ -516,9 +520,10 @@ fn rig_table(out: &mut String, songs: &[Song], joint: Joint) {
         .collect();
     let _ = writeln!(
         out,
-        "{}: average share of each move made, and the median time after the\n\
-         target arrives that the joint gets within a tenth (commanded on time,\n\
-         no early start). Rows: top speed (travels/s); columns: acceleration.",
+        "{}: average share of each move made, commanded on time and with the\n\
+         path fitted to the limits, and the median time after the target\n\
+         arrives that the joint commanded on time gets within a tenth.\n\
+         Rows: top speed (travels/s); columns: acceleration (travels/s²).",
         joint.name()
     );
     let _ = write!(out, "{:>8}", "");
@@ -528,25 +533,34 @@ fn rig_table(out: &mut String, songs: &[Song], joint: Joint) {
         } else {
             format!("{accel:.0}")
         };
-        let _ = write!(out, " {label:>12}");
+        let _ = write!(out, " {label:>15}");
     }
     let _ = writeln!(out);
     for speed in SPEEDS {
         let _ = write!(out, "{speed:>8.1}");
         for accel in ACCELS {
+            let joint = limits(speed, accel);
             let mut shares = Vec::new();
+            let mut fitted_shares = Vec::new();
             let mut lates = Vec::new();
             for (targets, steps) in &series {
-                let positions = follow(targets, speed, accel);
+                let positions = follow(targets, &joint);
+                let fitted = karpaoke_actuator::fit(targets, &joint, STEP);
                 for &step in steps {
                     let (share, late) = made(step, &positions);
                     shares.push(share);
                     lates.extend(late);
+                    fitted_shares.push(made(step, &fitted).0);
                 }
             }
-            let mean = shares.iter().sum::<f32>() / shares.len().max(1) as f32;
+            let mean = |shares: &[f32]| shares.iter().sum::<f32>() / shares.len().max(1) as f32;
             let late = percentile(&sorted(lates), 0.5) * 1000.0;
-            let _ = write!(out, " {:>6.0}% {late:>3.0}ms", mean * 100.0);
+            let _ = write!(
+                out,
+                " {:>3.0}/{:>3.0}% {late:>3.0}ms",
+                mean(&shares) * 100.0,
+                mean(&fitted_shares) * 100.0
+            );
         }
         let _ = writeln!(out);
     }
@@ -575,8 +589,8 @@ mod tests {
         targets.extend([1.0; 18]);
         targets.extend([0.0; 30]);
         let out = moves(&targets)[0];
-        assert!(made(out, &follow(&targets, 15.0, 10_000.0)).0 > 0.99);
-        let (share, late) = made(out, &follow(&targets, 2.0, 10_000.0));
+        assert!(made(out, &follow(&targets, &limits(15.0, 10_000.0))).0 > 0.99);
+        let (share, late) = made(out, &follow(&targets, &limits(2.0, 10_000.0)));
         assert!((share - 0.38).abs() < 0.03, "{share}");
         assert_eq!(late, None);
     }

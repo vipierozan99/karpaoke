@@ -156,7 +156,8 @@ impl Stage {
     }
 
     /// Every fish's targets for [`STEPS`] steps from `from`, each joint
-    /// `delay` seconds early. None without a song and a place in it.
+    /// `delay` seconds early and fitted to the show's limits. None without
+    /// a song and a place in it.
     pub fn frames(&mut self, from: f64, delay: Pose) -> Option<Frames> {
         let place = self.place?;
         let (_, choreographer) = self.song.as_mut()?;
@@ -166,20 +167,44 @@ impl Stage {
             } else {
                 0.0
             };
+        // Each joint's path, fitted to its limits over the steps and on past
+        // them, far enough to see the moves it must start early for.
+        let paths: Vec<[Vec<f32>; Joint::COUNT]> = (0..choreographer.fish_count())
+            .map(|fish| {
+                Joint::ALL.map(|joint| {
+                    let limits = self.limits.as_ref().map(|limits| limits.joint(joint));
+                    let horizon = match limits {
+                        Some(limits) if place.playing => {
+                            (karpaoke_actuator::fit_horizon(limits) / STEP_SECS).ceil() as usize
+                        }
+                        _ => 0,
+                    };
+                    let targets: Vec<f32> = (0..STEPS + horizon)
+                        .map(|step| {
+                            let ahead = if place.playing {
+                                step as f32 * STEP_SECS
+                            } else {
+                                0.0
+                            };
+                            choreographer.target(
+                                fish,
+                                joint,
+                                position + ahead + delay[joint.index()],
+                            )
+                        })
+                        .collect();
+                    match limits {
+                        Some(limits) => karpaoke_actuator::fit(&targets, limits, STEP_SECS),
+                        None => targets,
+                    }
+                })
+            })
+            .collect();
         let poses = (0..STEPS)
             .map(|step| {
-                let time = position
-                    + if place.playing {
-                        step as f32 * STEP_SECS
-                    } else {
-                        0.0
-                    };
-                (0..choreographer.fish_count())
-                    .map(|fish| {
-                        Joint::ALL.map(|joint| {
-                            choreographer.target(fish, joint, time + delay[joint.index()])
-                        })
-                    })
+                paths
+                    .iter()
+                    .map(|joints| Joint::ALL.map(|joint| joints[joint.index()][step]))
                     .collect()
             })
             .collect();
@@ -308,6 +333,44 @@ mod tests {
         let frames = stage.frames(11.0, [0.0; 3]).unwrap();
         assert!(frames.poses.iter().all(|poses| *poses == frames.poses[0]));
         assert!(frames.poses[0][0][0] > 0.5, "the mouth is open mid-song");
+    }
+
+    #[test]
+    fn within_limits_the_head_starts_early_enough_to_be_there_in_time() {
+        let mut stage = Stage::new(None);
+        stage.set_song(Some(song()));
+        // The head nods on the bar at 0.5 s, then turns out to sing at 0.75 s.
+        stage.set_place(Some(Place {
+            position: 0.4,
+            at: 10.0,
+            playing: true,
+            by_sound: true,
+        }));
+        let head = |frames: &Frames, step: usize| frames.poses[step][0][Joint::Head.index()];
+        let free = stage.frames(10.0, [0.0; 3]).unwrap();
+        assert_eq!(head(&free, 0), 0.0, "freely, it waits");
+        assert!(head(&free, 10) > 0.1, "and jumps on the bar");
+
+        // At one travel a second it must be on its way already.
+        let speed = 1.0;
+        let joint = karpaoke_core::JointLimits {
+            max_speed: speed,
+            max_accel: 1000.0,
+            max_hold: None,
+        };
+        stage.set_limits(Some(Limits {
+            joints: [joint; 3],
+            exclusive: Vec::new(),
+        }));
+        let fitted = stage.frames(10.0, [0.0; 3]).unwrap();
+        assert!(head(&fitted, 0) > 0.05, "got {}", head(&fitted, 0));
+        let steps: Vec<f32> = (0..STEPS).map(|step| head(&fitted, step)).collect();
+        assert!(
+            steps
+                .windows(2)
+                .all(|w| w[1] >= w[0] && w[1] - w[0] <= speed * STEP_SECS + 1e-4),
+            "rising, no faster than the motor: {steps:?}"
+        );
     }
 
     #[test]

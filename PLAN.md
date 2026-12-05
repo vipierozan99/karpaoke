@@ -209,12 +209,21 @@ it smaller when there is no time:
               ▲ kick
 ```
 
+The fitting (built) is the motor model run backwards in time, from the
+end of a stretch to its start: the limits read the same both ways, so the
+path it gives is one the motor can follow, and it arrives at every target
+on time instead of after it. A move too short for the motor comes out
+smaller. The daemon fits each batch over its 200 ms and on past them, far
+enough for the joint to cross its travel twice, and the simulator fits its
+own playback the same way. With several outputs the show takes the
+strictest limits; each output keeps its own delay. `Show` carries the
+limits in use. Over the test songs, fitting keeps as much of each move as
+commanding it on time does, and lands it on time where the tail would
+otherwise be 50 to 110 ms late on a motor of 100 to 200 travels/s².
+
 Style values tuned to the default servo today (`tail_flap_length`,
-`head_fastest`) come from the rig instead, and a last pass fits each
-joint's path to its speed and acceleration. With several outputs the show
-takes the strictest limits; each output keeps its own delay. `Show` carries
-the rig in use, so the simulator models the real fish while one is
-connected.
+`head_fastest`) are to come from the limits instead, so that moves are long
+enough for the motor to make in full.
 
 **Timing.** The frames as they are suit hardware: 10 ms steps, 200 ms
 ahead, sent every 50 ms. Each step is sent four times, so a lost batch
@@ -558,12 +567,12 @@ daemon.
 12. **Hardware:** what the choreography asks of each joint is measured (see
     Hardware). The software comes first, and none of it depends on the
     motors chosen:
-    1. The rig in the protocol: a client's delay and limits replace its
+    1. The rig in the protocol (done): a client's delay and limits replace its
        lead, and the show carries the strictest limits.
     2. The simulator sends its rig and models top speed, acceleration and
-       delay.
-    3. Fitted paths: the daemon fits each joint's path to the limits, so
-       moves start early and land on time.
+       delay (done).
+    3. Fitted paths (done): the daemon fits each joint's path to the
+       limits, so moves start early and land on time.
     4. The choreographer reads the limits: move lengths, joints that cannot
        move at once, and how long a joint may be held out.
     5. The device output in the daemon and the `karpaoke-wire` crate,

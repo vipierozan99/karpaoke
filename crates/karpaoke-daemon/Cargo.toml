@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 karpaoke-choreography.workspace = true
+karpaoke-actuator.workspace = true
 karpaoke-core.workspace = true
 karpaoke-link.workspace = true
 hound.workspace = true

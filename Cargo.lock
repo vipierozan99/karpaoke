@@ -3527,6 +3527,7 @@ dependencies = [
 name = "karpaoke-choreography"
 version = "0.1.0"
 dependencies = [
+ "karpaoke-actuator",
  "karpaoke-core",
  "serde",
  "serde_json",
@@ -3546,6 +3547,7 @@ name = "karpaoke-daemon"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "karpaoke-actuator",
  "karpaoke-choreography",
  "karpaoke-core",
  "karpaoke-link",

@@ -127,6 +127,42 @@ pub fn chase(
     ((position + velocity * dt).clamp(0.0, 1.0), velocity)
 }
 
+/// Steps of [`chase`] per sample in [`fit`].
+const FIT_SUBSTEPS: usize = 10;
+
+/// The path within `limits` that arrives at each of `targets`, sampled
+/// every `step` seconds, on time: each move starts early enough to land
+/// when its target does, and is made smaller where there is not time for
+/// all of it.
+///
+/// It is the motor model run from the last target back to the first. The
+/// last sample is taken as settled, so `targets` should run on past the
+/// stretch that is wanted by [`fit_horizon`].
+pub fn fit(targets: &[f32], limits: &JointLimits, step: f32) -> Vec<f32> {
+    let Some(&last) = targets.last() else {
+        return Vec::new();
+    };
+    let dt = step / FIT_SUBSTEPS as f32;
+    let (mut position, mut velocity) = (last.clamp(0.0, 1.0), 0.0);
+    let mut path = vec![position; targets.len()];
+    // Target `i` holds from sample `i` to the next, so going back from
+    // sample `i + 1` to sample `i` the joint is going for it.
+    for i in (0..targets.len() - 1).rev() {
+        for _ in 0..FIT_SUBSTEPS {
+            (position, velocity) = chase(position, velocity, targets[i], limits, dt);
+        }
+        path[i] = position;
+    }
+    path
+}
+
+/// How far past the wanted stretch [`fit`] should be given targets, in
+/// seconds, so that what comes after the stretch is taken into account: long
+/// enough for the joint to cross its travel twice.
+pub fn fit_horizon(limits: &JointLimits) -> f32 {
+    (2.0 * limits.time_for(1.0) + 0.1).min(2.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +239,47 @@ mod tests {
     fn very_fast_limits_are_instant() {
         let mut s = servo_with(0.0, 1000.0, 1e6);
         assert_eq!(run(&mut s, 1.0, STEP), 1.0);
+    }
+
+    #[test]
+    fn a_fitted_move_starts_early_and_lands_on_time() {
+        let limits = JointLimits {
+            max_speed: 5.0,
+            max_accel: 1e6,
+            max_hold: None,
+        };
+        let step = 0.01;
+        // Out at 0.5 s, back at 1.0 s.
+        let targets: Vec<f32> = (0..200)
+            .map(|i| if (50..100).contains(&i) { 1.0 } else { 0.0 })
+            .collect();
+        let path = fit(&targets, &limits, step);
+        // A full travel takes 0.2 s: it leaves at 0.3 s and is there at 0.5.
+        assert_eq!(path[29], 0.0);
+        assert!((path[40] - 0.5).abs() < 0.03, "got {}", path[40]);
+        assert!((path[50] - 1.0).abs() < 1e-3, "got {}", path[50]);
+        // And it is back at rest just as the target is.
+        assert!(path[80] > 0.99 && path[90] < 0.6);
+        assert!(path[100] < 1e-3, "got {}", path[100]);
+        // No step is faster than the motor.
+        assert!(
+            path.windows(2)
+                .all(|w| (w[1] - w[0]).abs() <= 5.0 * step + 1e-4)
+        );
+    }
+
+    #[test]
+    fn a_move_too_short_for_the_motor_is_made_smaller() {
+        let limits = JointLimits {
+            max_speed: 2.0,
+            max_accel: 1e6,
+            max_hold: None,
+        };
+        // Out for 0.1 s: at 2 travels/s there is time for a fifth each way.
+        let targets: Vec<f32> = (0..100)
+            .map(|i| if (50..60).contains(&i) { 1.0 } else { 0.0 })
+            .collect();
+        let peak = fit(&targets, &limits, 0.01).into_iter().fold(0.0, f32::max);
+        assert!(peak < 0.6 && peak > 0.15, "got {peak}");
     }
 }

@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use karpaoke_actuator::{Actuator, Servo, ServoParams};
-use karpaoke_core::Joint;
+use karpaoke_choreography::Choreographer;
+use karpaoke_core::{Joint, JointLimits};
 
 use crate::audio::panel::AudioPanel;
 use crate::link::Link;
@@ -22,6 +23,8 @@ const MAX_STEPS_PER_FRAME: usize = 250;
 pub const HISTORY_SECS: f32 = 30.0;
 /// A jump in song time larger than this is a seek, not playback.
 const SEEK_JUMP_SECS: f32 = 0.5;
+/// The spacing of a fitted path, as the daemon sends it.
+const FIT_STEP: f32 = 0.01;
 
 /// A square wave that replaces the manual target, for judging delay and speed.
 #[derive(Clone, Copy)]
@@ -135,11 +138,11 @@ impl Default for Rig {
 }
 
 impl Rig {
-    /// How far ahead of the music to command a joint so that it arrives on
-    /// time: its dead time, plus half of a full swing.
-    pub fn lead(&self, joint: Joint) -> f32 {
-        let servo = &self.servo[joint.index()];
-        servo.delay + servo.limits.time_for(1.0) / 2.0
+    /// How far ahead of the music to command a joint: its dead time. The
+    /// path it is given is fitted to its limits, so it is already early
+    /// enough for the joint's speed.
+    pub fn delay(&self, joint: Joint) -> f32 {
+        self.servo[joint.index()].delay
     }
 
     /// What the motors can do, the same on every fish.
@@ -205,11 +208,36 @@ pub fn step_actuators(
             .then_some((song.player.heard_secs(), advancing, choreographer))
     });
 
+    // Playing a song here, each joint's path over this frame's steps,
+    // fitted to its motor as the daemon would.
+    let offsets = Joint::ALL.map(|joint| rig.delay(joint) + rig.sync_offset);
+    let fitted: Option<Vec<[Stretch; Joint::COUNT]>> = match &mut song {
+        Some((heard, true, choreographer)) if !scheduled && steps > 0 => {
+            let first = *heard - (steps - 1) as f32 * STEP;
+            Some(
+                (0..rig.fish.len())
+                    .map(|fish| {
+                        Joint::ALL.map(|joint| {
+                            let offset = offsets[joint.index()];
+                            Stretch::new(
+                                choreographer,
+                                (fish, joint),
+                                (first + offset, *heard + offset),
+                                &rig.servo[joint.index()].limits,
+                            )
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
+    };
+
     for step in 0..steps {
         // How long before the present this step is.
         let ago = (steps - 1 - step) as f32 * STEP;
         for joint in Joint::ALL {
-            let lead = rig.lead(joint);
+            let offset = offsets[joint.index()];
             let manual = rig.manual[joint.index()];
             let by_hand = if manual.wave.enabled {
                 let wave_time = time.elapsed_secs() - ago;
@@ -237,7 +265,10 @@ pub fn step_actuators(
                         // step aims at the same moment and the fish settle
                         // into their pose.
                         let song_time = *heard - if *advancing { ago } else { 0.0 };
-                        choreographer.target(index, joint, song_time + lead + rig.sync_offset)
+                        match &fitted {
+                            Some(fitted) => fitted[index][joint.index()].at(song_time + offset),
+                            None => choreographer.target(index, joint, song_time + offset),
+                        }
                     }
                     None => by_hand,
                 };
@@ -252,5 +283,43 @@ pub fn step_actuators(
             Some((heard, _, _)) => fish.record(*heard),
             None => fish.history.clear(),
         }
+    }
+}
+
+/// One joint's path over a stretch of the song, fitted to its motor.
+struct Stretch {
+    /// Seconds into the song of the first sample.
+    from: f32,
+    /// Every [`FIT_STEP`] from `from`.
+    path: Vec<f32>,
+}
+
+impl Stretch {
+    /// The path of `joint` of fish number `fish` from `from` to `until`
+    /// seconds into the song, within `limits`.
+    fn new(
+        choreographer: &mut Choreographer,
+        (fish, joint): (usize, Joint),
+        (from, until): (f32, f32),
+        limits: &JointLimits,
+    ) -> Self {
+        let from = (from / FIT_STEP).floor() * FIT_STEP;
+        let wanted = ((until - from) / FIT_STEP).ceil() as usize + 2;
+        let horizon = (karpaoke_actuator::fit_horizon(limits) / FIT_STEP).ceil() as usize;
+        let targets: Vec<f32> = (0..wanted + horizon)
+            .map(|i| choreographer.target(fish, joint, from + i as f32 * FIT_STEP))
+            .collect();
+        let mut path = karpaoke_actuator::fit(&targets, limits, FIT_STEP);
+        path.truncate(wanted);
+        Self { from, path }
+    }
+
+    /// Where the path is at `time` seconds into the song, between samples.
+    fn at(&self, time: f32) -> f32 {
+        let place = ((time - self.from) / FIT_STEP).max(0.0);
+        let i = (place as usize).min(self.path.len() - 1);
+        let next = (i + 1).min(self.path.len() - 1);
+        let share = (place - i as f32).clamp(0.0, 1.0);
+        self.path[i] + (self.path[next] - self.path[i]) * share
     }
 }
