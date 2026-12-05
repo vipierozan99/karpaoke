@@ -66,7 +66,8 @@ the player's idea of position.
 
 Built so far: the daemon follows the player, judges whether a listen was whole
 (no pause, seek or skip) and keeps the recording if so, then has the worker
-analyse it in the background at the lowest CPU priority. A busy machine makes
+analyse it in the background, one song at a time, on two cores at the lowest
+CPU priority. A busy machine makes
 the player report late; the daemon allows for slow answers and only counts
 lag as lost sound once it lasts. On later listens it taps the player's
 stream and finds the position by matching the last four seconds against the
@@ -98,10 +99,40 @@ a choreographer of its own, in step with the daemon's cast and style, only
 to draw the timeline. `karpaoke-daemon status` is another, which prints what
 it gets. Real servos will be the next.
 
-An idea, not built: a flat latency per output device in the settings. The
-match is made against the stream as the player sends it, so it cannot see the
-lag a Bluetooth speaker adds afterwards. PipeWire reports a latency for some
-devices; where it does not, a number set by hand per device would cover it.
+### Sync calibration (planned)
+
+Three delays stand between the daemon hearing a moment of the song and the
+fish showing it, besides the motors' lag, which the per-joint lead already
+covers:
+
+- **The output device.** The match is made against the stream as the player
+  sends it, before the output device buffers it: 10 to 50 ms on wired
+  speakers, 150 to 300 ms on Bluetooth, and whatever a monitor or TV adds
+  over HDMI. The sound comes late, so the fish look early. This belongs in
+  the daemon, per output device, since real servos have it too.
+- **The display.** The simulator's picture comes a frame or two late, 15 to
+  50 ms. This belongs in the simulator only.
+
+PipeWire does not measure latency: each node of the graph declares its own,
+and PipeWire adds them up. That is exact up to the cable for wired outputs.
+It misses what a monitor or TV does inside. Over Bluetooth it knows its own
+encoding and buffering, and the headset's delay only when the headset reports
+it (A2DP delay reporting): most recent headphones do, and many speakers and
+older headsets do not, which can leave it 100 ms or more short. A port's
+latency offset, set by hand or by a tool, is added to what it reports.
+
+The plan, in order:
+
+1. The daemon adds PipeWire's latency for the output device playing the song
+   to every client's lead. A change of device is then followed on its own.
+2. `karpaoke-daemon calibrate` plays a few clicks through the output device,
+   records them with the microphone and lines the two up, to measure the
+   real delay. It is kept as that port's PipeWire latency offset, so video
+   players are put right too.
+3. The simulator's sync slider becomes a click-and-flash screen: a click on
+   each beat while the fish snap, nudged until the two look at once. People
+   notice the sound coming first from about 45 ms, and the picture first from
+   about 125 ms.
 
 ### Output abstraction
 
@@ -274,8 +305,8 @@ The model runs at a fixed step, independent of frame rate.
 
 A scrolling view of what the fish act on: a lane per voice, a lane each for
 the kick and the snare with a mark per hit, the beats, each phrase start with
-the dancers' figure, and commanded versus simulated joint positions for the
-selected fish.
+the dancers' figure, its intensity and whether it is at half time, and
+commanded versus simulated joint positions for the selected fish.
 
 ### Other requirements
 
@@ -333,7 +364,8 @@ Motor noise, slack in the mechanism, and how the rubber skin deforms.
 - **First listen:** a new song is not performed until it has played once from
   start to end and been analysed, a few minutes later.
 - **Bluetooth and other lag after the player:** the match is made against the
-  stream as the player sends it, so it cannot see lag a device adds later.
+  stream as the player sends it, so it cannot see lag a device adds later,
+  until sync calibration is built.
 - **Spotify audio analysis API:** believed closed to new apps, so all analysis
   is local. Not verified.
 
@@ -352,8 +384,9 @@ daemon.
    cancel its lag. Still to do: tune it by eye and ear on real songs.
 5. **Debug timeline (done):** the voices, kick and snare, beats, phrases and
    wanted versus simulated joint positions on a scrolling view. Still to do:
-   sync calibration with a click track and a flash, in place of the manual
-   offset slider.
+   sync calibration, as above: PipeWire's latency per output device, a
+   microphone measurement to correct it, and a click-and-flash screen for
+   the display.
 6. **Rhythm and structure (done):** beats and bars, the drums read as
    groove, fills and entries, phrases found from where the mix changes, the
    dancing sized by each phrase's intensity, and half time where the song
@@ -364,13 +397,13 @@ daemon.
 8. **Second listen (done):** the daemon follows the player, records a song
    the first time it is heard whole, has the worker analyse it, and on later
    listens finds the exact place from the sound and runs the show over its
-   socket. It runs as a systemd user service with a tray icon.
+   socket. It runs as a systemd user service, started from a launcher, with
+   a tray icon to control it.
 9. **Pushed song ID:** the daemon's socket takes the song from clients that
    already know what is playing.
 10. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
 11. **Eva integration:** a direct speech feed, so the fish can lip-sync Eva.
-12. **Hardware:** serial output from the daemon, servos, a real fish, and a
-    latency per output device.
+12. **Hardware:** serial output from the daemon, servos and a real fish.
 
 Extras, not needed now:
 
@@ -381,5 +414,5 @@ Extras, not needed now:
 ## Open questions
 
 - Buy a Billy Bass and refit it with servos, or build a fish from scratch?
-- How to measure the lag a Bluetooth speaker adds, where PipeWire does not
-  report it.
+- Whether the microphone measurement of the output delay is steady enough
+  across rooms and volumes to keep one number per device.

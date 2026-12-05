@@ -30,13 +30,19 @@ beat. Karpaoke does better:
 ## How it works
 
 ```
-audio file ──► worker (Python, offline) ──► analysis.json (cached per song)
-                                                 │
-                                                 ▼
-               simulator (Rust) ◄── choreography: cast voices onto fish,
-                  │                 read the drums, compute joint targets
-                  ├─ actuator model (servo delay + top speed)
-                  └─ 3D fish, tuning panel, debug timeline
+audio file ──────────────────┐
+media player ──► daemon ─────┤ (records a song's first whole listen)
+                             ▼
+                 worker (Python, offline) ──► analysis.json (cached per song)
+                                                   │
+                                                   ▼
+        choreography: cast voices onto fish, read the drums, compute joint
+        targets; run by the simulator for a file, or by the daemon for the
+        song playing, which finds its place by sound and sends the targets
+                                                   │
+                                                   ▼
+        simulator (Rust): actuator model (servo delay + top speed),
+        3D fish, tuning panel, debug timeline
 ```
 
 1. **Analysis (offline).** The worker splits the song into stems with
@@ -53,7 +59,8 @@ audio file ──► worker (Python, offline) ──► analysis.json (cached pe
    drums are read against the beat grid, as a groove that repeats, the fills
    and entries that depart from it, and the phrases the bars fall into. The
    dancing fish change figure from phrase to phrase: all together, split
-   between kick and snare, or trading bars.
+   between kick and snare, or trading bars. They dance smaller in the thinner
+   sections of the song, and at half time where it is fast.
 4. **Actuators.** The joint targets pass through a servo model (a start delay
    and a top speed) before they are drawn, so the screen doesn't make the
    choreography look better than real motors would.
@@ -69,7 +76,8 @@ audio file ──► worker (Python, offline) ──► analysis.json (cached pe
 | `crates/karpaoke-actuator`      | Deterministic, fixed-step servo model.                            |
 | `crates/karpaoke-choreography`  | Loads an analysis, casts fish, reads the rhythm, computes joints. |
 | `crates/karpaoke-sim`           | The Bevy app: 3D fish ring, audio player, tuning panel, timeline. |
-| `crates/karpaoke-daemon`        | Follows your media player and records songs on their first listen.|
+| `crates/karpaoke-daemon`        | Follows your media player, records, and performs songs by sound.  |
+| `crates/karpaoke-link`          | What the daemon and its clients say over its socket.              |
 | `worker/`                       | Python offline analyser (Demucs, Beat This), run with `uv`.       |
 | `check.sh`                      | Formatting, lints, type checks and tests for both languages.      |
 | `PLAN.md`                       | Design notes, architecture and milestones.                        |
@@ -98,7 +106,7 @@ uv run --project worker karpaoke-analyse path/to/song.mp3
 
 This writes the analysis to `~/.cache/karpaoke/<sha256 of the file>/analysis.json`.
 The key is the file's content, not its name. The first run downloads the model
-weights. On a CPU, separation takes about as long as the song.
+weights. On a CPU it takes about as long as the song, on two cores.
 
 Useful flags:
 
@@ -114,17 +122,22 @@ Useful flags:
 cargo run -p karpaoke-sim -- path/to/song.mp3
 ```
 
-You can also start it with no argument and open a file from the audio panel.
 If the song has been analysed, the fish sing and dance to it. If not, you can
-move their joints by hand with sliders.
+move their joints by hand with sliders. Started with no file, it follows the
+media player through the daemon (see below); a file opened from its audio
+panel takes over from that.
 
 - **Left-drag** to orbit the camera, **middle-drag** to slide the view,
   **scroll** to zoom.
 - Pick **one to six fish**, which hang in a ring. Let them cast themselves, or
   choose each fish's voice by hand.
 - The **debug timeline** shows a lane per voice, the kick and snare hits, the
-  beats, each phrase start with the dancers' figure, and the wanted and actual
-  joint positions for the selected fish.
+  beats, each phrase start with the dancers' figure, its intensity and
+  whether it is at half time, and the wanted and actual joint positions for
+  the selected fish.
+- The **style** panel tunes the movement, including how much smaller the
+  thinner sections are danced and the tempo above which a song goes to half
+  time.
 
 The dev build links Bevy dynamically for quick iteration. To build a binary
 you can hand to someone else:
@@ -142,7 +155,7 @@ entry once. It also adds Karpaoke to the app grid and search, launched with
 crates/karpaoke-sim/desktop/install.sh
 ```
 
-### 3. Follow your media player (early)
+### 3. Follow your media player
 
 ```sh
 cargo run -p karpaoke-daemon
@@ -152,8 +165,9 @@ The daemon watches a media player (Spotify by default) over MPRIS. The first
 time a song plays from start to end without a pause, seek or skip, it records
 the player's own stream with `pw-record` to
 `~/.cache/karpaoke/tracks/<track id>/recording.wav`, then has the worker
-analyse it in the background, at the lowest CPU priority, into
-`analysis.json` next to it.
+analyse it in the background into `analysis.json` next to it: one song at a
+time, at the lowest CPU priority, on two cores (`threads` under `[analysis]`
+in the settings).
 
 On later listens it runs the show. It follows the song by its sound,
 matching the last few seconds of the player's stream against the recording to
@@ -200,10 +214,9 @@ The daemon puts a fish in the system tray: in colour while a song plays,
 faded otherwise. Its menu says what the daemon is following and doing, and
 turns on and off the recording of new songs and the sending of the
 choreography (off, the fish are sent their rest pose); both come back on when
-the daemon next starts. It also opens the simulator (once its desktop entry is
-installed) and stops the daemon. KDE
-shows it as is. GNOME needs the AppIndicator extension, which installs
-without root or logging out:
+the daemon next starts. It also opens the simulator (once its desktop entry
+is installed) and stops the daemon. KDE shows it as is. GNOME needs the
+AppIndicator extension, which installs without root or logging out:
 
 ```sh
 gdbus call --session --dest org.gnome.Shell.Extensions \
@@ -242,8 +255,10 @@ plays, in step with its sound.
 
 Next:
 
-- **Tuning and sync calibration:** tune the choreography by eye and ear, and
-  measure the display's lag with a click track and a flash.
+- **Tuning:** tune the choreography by eye and ear on more songs.
+- **Sync calibration:** allow for the delay the output device adds
+  (PipeWire's figure, corrected with a microphone measurement, which matters
+  most for Bluetooth), and for the display's, with a click track and a flash.
 - **Pushed song ID:** let a client tell the daemon what is playing.
 - **Lyrics:** mouth shapes from aligned phonemes.
 - **Hardware:** serial output to servos in a real fish.
