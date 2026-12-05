@@ -1,5 +1,5 @@
-//! Camera that orbits the fish: drag with the left button to turn, scroll to
-//! zoom.
+//! Camera that orbits the fish: drag with the left button to turn, with the
+//! middle button to slide the view, and scroll to zoom.
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraOutputMode, Viewport};
@@ -27,9 +27,11 @@ const DISTANCE_RANGE: (f32, f32) = (1.0, 30.0);
 /// Close enough to fill the view with one fish.
 const DEFAULT_DISTANCE: f32 = 4.2;
 
-/// A camera placed by its angles and distance from the origin.
+/// A camera placed by its angles and distance from the point it looks at.
 #[derive(Component)]
 pub struct OrbitCamera {
+    /// The point the camera looks at and turns around.
+    focus: Vec3,
     /// Radians around the vertical axis. Zero looks at the plaque head on.
     yaw: f32,
     /// Radians above the horizon.
@@ -40,7 +42,8 @@ pub struct OrbitCamera {
 impl OrbitCamera {
     fn transform(&self) -> Transform {
         let rotation = Quat::from_euler(EulerRot::YXZ, self.yaw, -self.pitch, 0.0);
-        Transform::from_translation(rotation * Vec3::Z * self.distance).with_rotation(rotation)
+        Transform::from_translation(self.focus + rotation * Vec3::Z * self.distance)
+            .with_rotation(rotation)
     }
 
     /// Whether every corner of a wall of fish `extent` in size, centred on
@@ -73,6 +76,7 @@ pub struct SceneArea {
 
 pub fn spawn(mut commands: Commands, mut egui_settings: ResMut<EguiGlobalSettings>) {
     let orbit = OrbitCamera {
+        focus: Vec3::ZERO,
         yaw: -0.3,
         pitch: 0.15,
         distance: DEFAULT_DISTANCE,
@@ -135,6 +139,7 @@ pub fn fit_scene(
     if *framed != (area.extent, size) {
         *framed = (area.extent, size);
         let aspect = size.x as f32 / size.y as f32;
+        orbit.focus = Vec3::ZERO;
         orbit.distance = DEFAULT_DISTANCE;
         // Seen from an angle the near side looms large, so there is no
         // simple formula: step back until every corner is in view.
@@ -150,20 +155,27 @@ pub fn orbit(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     egui: Res<EguiWantsInput>,
-    mut dragging: Local<bool>,
-    mut cameras: Query<(&mut OrbitCamera, &mut Transform)>,
+    mut turning: Local<bool>,
+    mut sliding: Local<bool>,
+    mut cameras: Query<(&Camera, &mut OrbitCamera, &mut Transform)>,
 ) {
     // A drag belongs to whatever it started on, so one that begins on the
     // panel never turns the camera, and one that begins on the scene keeps
     // turning it while crossing the panel.
-    if buttons.just_pressed(MouseButton::Left) && !egui.wants_any_pointer_input() {
-        *dragging = true;
-    }
-    if !buttons.pressed(MouseButton::Left) {
-        *dragging = false;
+    for (button, dragging) in [
+        (MouseButton::Left, &mut *turning),
+        (MouseButton::Middle, &mut *sliding),
+    ] {
+        if buttons.just_pressed(button) && !egui.wants_any_pointer_input() {
+            *dragging = true;
+        }
+        if !buttons.pressed(button) {
+            *dragging = false;
+        }
     }
 
-    let turn = if *dragging { motion.delta } else { Vec2::ZERO };
+    let turn = if *turning { motion.delta } else { Vec2::ZERO };
+    let slide = if *sliding { motion.delta } else { Vec2::ZERO };
     let lines = if egui.wants_any_pointer_input() {
         0.0
     } else {
@@ -172,12 +184,17 @@ pub fn orbit(
             MouseScrollUnit::Pixel => scroll.delta.y / PIXELS_PER_LINE,
         }
     };
-    if turn == Vec2::ZERO && lines == 0.0 {
+    if turn == Vec2::ZERO && slide == Vec2::ZERO && lines == 0.0 {
         return;
     }
 
-    for (mut orbit, mut transform) in &mut cameras {
+    for (camera, mut orbit, mut transform) in &mut cameras {
         // The scene follows the pointer, so the camera goes the other way.
+        // What is at the focus moves exactly as far as the pointer does.
+        let view_height = camera.logical_viewport_size().map_or(1000.0, |size| size.y);
+        let per_pixel = 2.0 * orbit.distance * HALF_FOV_TAN / view_height;
+        let across = transform.right() * -slide.x + transform.up() * slide.y;
+        orbit.focus += across * per_pixel;
         orbit.yaw -= turn.x * TURN_SPEED;
         orbit.pitch = (orbit.pitch + turn.y * TURN_SPEED).clamp(-MAX_PITCH, MAX_PITCH);
         orbit.distance =
