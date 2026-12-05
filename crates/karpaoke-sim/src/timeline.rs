@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use egui::Color32;
 use egui_plot::{GridMark, Line, Plot, PlotBounds, PlotPoint, PlotPoints, PlotUi, Text, VLine};
-use karpaoke_choreography::{Choreographer, HitKind, Part};
+use karpaoke_choreography::{Choreographer, Hit, HitKind, Part};
 use karpaoke_core::Joint;
 
 use crate::audio::panel::AudioPanel;
@@ -66,6 +66,21 @@ impl Default for Settings {
             open: true,
             window: 8.0,
         }
+    }
+}
+
+/// The stretch of the song the timeline shows, in seconds.
+#[derive(Clone, Copy)]
+struct View {
+    start: f32,
+    end: f32,
+    /// What is being heard.
+    now: f32,
+}
+
+impl View {
+    fn shows(self, time: f32) -> bool {
+        time >= self.start && time <= self.end
     }
 }
 
@@ -128,11 +143,15 @@ pub fn draw(
         };
 
         let start = now - settings.window * PAST_SHARE;
-        let end = start + settings.window;
-        draw_parts(ui, choreographer, now, start, end);
+        let view = View {
+            start,
+            end: start + settings.window,
+            now,
+        };
+        draw_parts(ui, choreographer, view);
         for joint in Joint::ALL {
             let last = joint.index() == Joint::COUNT - 1;
-            draw_joint(ui, &rig, choreographer, joint, now, start, end, last);
+            draw_joint(ui, &rig, choreographer, joint, view, last);
         }
     });
     scene.bottom_panel = panel.response.rect.height();
@@ -197,14 +216,10 @@ fn lanes(choreographer: &Choreographer) -> Vec<(&str, &Part, Lane)> {
 }
 
 /// One lane per part the fish act on, top to bottom.
-fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start: f32, end: f32) {
-    let analysis = choreographer.analysis();
+fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, view: View) {
     let lanes = lanes(choreographer);
     let count = lanes.len();
-    // Lane `i` from the top spans this height upwards from its floor.
-    let floor = |lane: usize| (count - 1 - lane) as f32;
     let names: Vec<String> = lanes.iter().map(|(name, ..)| (*name).to_owned()).collect();
-    let rhythm = choreographer.rhythm();
 
     row("parts", LANE_HEIGHT * count.max(1) as f32, false)
         .show_grid([false, false])
@@ -224,112 +239,128 @@ fn draw_parts(ui: &mut egui::Ui, choreographer: &Choreographer, now: f32, start:
             names.get(lane).cloned().unwrap_or_default()
         })
         .show(ui, |plot| {
-            set_bounds(plot, start, end, 0.0, count.max(1) as f64);
-
-            let in_window = |time: f32| time >= start && time <= end;
-            // Beats first, so everything else is drawn over the grid they make.
-            for beat in choreographer.beats() {
-                if in_window(beat.time) {
-                    let colour = if beat.downbeat { DOWNBEAT } else { BEAT };
-                    plot.vline(
-                        VLine::new("", f64::from(beat.time))
-                            .color(colour)
-                            .width(1.0),
-                    );
-                }
-            }
-            // Each phrase start, with the figure the dancers take from it.
-            for &phrase in rhythm.phrases() {
-                if in_window(phrase) {
-                    plot.vline(VLine::new("", f64::from(phrase)).color(PHRASE).width(2.0));
-                    let (figure, _) = choreographer.figure_at(phrase);
-                    let corner = PlotPoint::new(f64::from(phrase), count.max(1) as f64);
-                    plot.text(
-                        Text::new("", corner, format!(" {}", figure.name()))
-                            .anchor(egui::Align2::LEFT_TOP)
-                            .color(PHRASE),
-                    );
-                }
-            }
-
+            let top = count.max(1) as f64;
+            set_bounds(plot, view, 0.0, top);
+            // The grid first, so everything else is drawn over it.
+            draw_grid(plot, choreographer, view, top);
             for (lane, (name, part, kind)) in lanes.iter().enumerate() {
-                let base = floor(lane) + LANE_BASE;
-                let lift = |amount: f32| f64::from(base + LANE_REACH * amount.clamp(0.0, 1.0));
+                // Lane 0 is at the top.
+                let base = (count - 1 - lane) as f32 + LANE_BASE;
                 match kind {
-                    Lane::Voice => {
-                        // The first fish cast for the voice gives the lane
-                        // its colour.
-                        let colour = choreographer
-                            .cast()
-                            .iter()
-                            .position(|role| role.main_part() == Some(name))
-                            .map_or(UNCAST, fish_colour);
-                        plot.line(
-                            curve("", start, end, |t| lift(analysis.level(name, t)) as f32)
-                                .color(colour.gamma_multiply(0.6)),
-                        );
-                        for &(span_start, span_end) in &part.spans {
-                            if span_end >= start && span_start <= end {
-                                let bar = vec![
-                                    [f64::from(span_start), f64::from(base)],
-                                    [f64::from(span_end), f64::from(base)],
-                                ];
-                                plot.line(Line::new("", bar).color(colour).width(3.0));
-                            }
-                        }
-                    }
+                    Lane::Voice => draw_voice(plot, choreographer, name, part, base, view),
                     Lane::Drum(joint) => {
-                        let colour = JOINT_COLOURS[joint.index()];
-                        for hit in rhythm.hits(name).iter().filter(|hit| in_window(hit.time)) {
-                            let size = if hit.accent { 1.0 } else { hit.size };
-                            let (colour, width) = match hit.kind {
-                                HitKind::Groove => (colour, 2.0),
-                                HitKind::Extra => (EXTRA_HIT, 2.0),
-                                HitKind::Dropped => (colour.gamma_multiply(0.3), 1.0),
-                            };
-                            let stem = vec![
-                                [f64::from(hit.time), f64::from(base)],
-                                [f64::from(hit.time), lift(size)],
-                            ];
-                            plot.line(Line::new("", stem).color(colour).width(width));
-                        }
+                        draw_drum(plot, choreographer.rhythm().hits(name), *joint, base, view);
                     }
                 }
             }
-
-            plot.vline(VLine::new("", f64::from(now)).color(NOW));
+            plot.vline(VLine::new("", f64::from(view.now)).color(NOW));
         });
 }
 
-#[expect(clippy::too_many_arguments)]
+/// How high in the plot something `amount` of the way up a lane is, for a
+/// lane whose baseline is at `base`.
+fn lift(base: f32, amount: f32) -> f64 {
+    f64::from(base + LANE_REACH * amount.clamp(0.0, 1.0))
+}
+
+/// The beats, and each phrase start with the figure the dancers take from
+/// it, written at height `top`.
+fn draw_grid(plot: &mut PlotUi<'_>, choreographer: &Choreographer, view: View, top: f64) {
+    for beat in choreographer.beats() {
+        if view.shows(beat.time) {
+            let colour = if beat.downbeat { DOWNBEAT } else { BEAT };
+            plot.vline(
+                VLine::new("", f64::from(beat.time))
+                    .color(colour)
+                    .width(1.0),
+            );
+        }
+    }
+    for &phrase in choreographer.rhythm().phrases() {
+        if view.shows(phrase) {
+            plot.vline(VLine::new("", f64::from(phrase)).color(PHRASE).width(2.0));
+            let (figure, _) = choreographer.figure_at(phrase);
+            let corner = PlotPoint::new(f64::from(phrase), top);
+            plot.text(
+                Text::new("", corner, format!(" {}", figure.name()))
+                    .anchor(egui::Align2::LEFT_TOP)
+                    .color(PHRASE),
+            );
+        }
+    }
+}
+
+/// A voice: its level, and a bar along the baseline where it sings, in the
+/// colour of the first fish cast for it.
+fn draw_voice(
+    plot: &mut PlotUi<'_>,
+    choreographer: &Choreographer,
+    name: &str,
+    part: &Part,
+    base: f32,
+    view: View,
+) {
+    let analysis = choreographer.analysis();
+    let colour = choreographer
+        .cast()
+        .iter()
+        .position(|role| role.main_part() == Some(name))
+        .map_or(UNCAST, fish_colour);
+    plot.line(
+        curve("", view, |t| lift(base, analysis.level(name, t)) as f32)
+            .color(colour.gamma_multiply(0.6)),
+    );
+    for &(start, end) in &part.spans {
+        if end >= view.start && start <= view.end {
+            let bar = vec![
+                [f64::from(start), f64::from(base)],
+                [f64::from(end), f64::from(base)],
+            ];
+            plot.line(Line::new("", bar).color(colour).width(3.0));
+        }
+    }
+}
+
+/// A drum: a stem at each hit, as tall as its move is big.
+fn draw_drum(plot: &mut PlotUi<'_>, hits: &[Hit], joint: Joint, base: f32, view: View) {
+    let colour = JOINT_COLOURS[joint.index()];
+    for hit in hits.iter().filter(|hit| view.shows(hit.time)) {
+        let (colour, width) = match hit.kind {
+            HitKind::Groove => (colour, 2.0),
+            HitKind::Extra => (EXTRA_HIT, 2.0),
+            HitKind::Dropped => (colour.gamma_multiply(0.3), 1.0),
+        };
+        let stem = vec![
+            [f64::from(hit.time), f64::from(base)],
+            [f64::from(hit.time), lift(base, hit.reach())],
+        ];
+        plot.line(Line::new("", stem).color(colour).width(width));
+    }
+}
+
 fn draw_joint(
     ui: &mut egui::Ui,
     rig: &Rig,
     choreographer: &mut Choreographer,
     joint: Joint,
-    now: f32,
-    start: f32,
-    end: f32,
+    view: View,
     show_time_axis: bool,
 ) {
     row(joint.name(), JOINT_ROW_HEIGHT, show_time_axis)
         .y_axis_label(joint.name().to_lowercase())
         .show(ui, |plot| {
-            set_bounds(plot, start, end, -0.08, 1.08);
+            set_bounds(plot, view, -0.08, 1.08);
 
             let fish = rig.selected;
             plot.line(
-                curve("wanted", start, end, |t| {
-                    choreographer.target(fish, joint, t)
-                })
-                .color(WANTED),
+                curve("wanted", view, |t| choreographer.target(fish, joint, t)).color(WANTED),
             );
             let moved: Vec<[f64; 2]> = rig
                 .fish
                 .get(fish)
                 .into_iter()
                 .flat_map(|fish| &fish.history)
-                .filter(|sample| sample.time >= start)
+                .filter(|sample| sample.time >= view.start)
                 .map(|sample| {
                     [
                         f64::from(sample.time),
@@ -342,23 +373,23 @@ fn draw_joint(
                     .color(JOINT_COLOURS[joint.index()])
                     .width(2.0),
             );
-            plot.vline(VLine::new("", f64::from(now)).color(NOW));
+            plot.vline(VLine::new("", f64::from(view.now)).color(NOW));
         });
 }
 
-fn set_bounds(plot: &mut PlotUi<'_>, start: f32, end: f32, bottom: f64, top: f64) {
+fn set_bounds(plot: &mut PlotUi<'_>, view: View, bottom: f64, top: f64) {
     plot.set_plot_bounds(PlotBounds::from_min_max(
-        [f64::from(start), bottom],
-        [f64::from(end), top],
+        [f64::from(view.start), bottom],
+        [f64::from(view.end), top],
     ));
 }
 
-/// `value` sampled across the window, as a line.
-fn curve<'a>(name: &str, start: f32, end: f32, mut value: impl FnMut(f32) -> f32) -> Line<'a> {
-    let count = ((end - start) / CURVE_STEP) as usize + 1;
+/// `value` sampled across the view, as a line.
+fn curve<'a>(name: &str, view: View, mut value: impl FnMut(f32) -> f32) -> Line<'a> {
+    let count = ((view.end - view.start) / CURVE_STEP) as usize + 1;
     let points: PlotPoints<'_> = (0..count)
         .map(|i| {
-            let time = start + i as f32 * CURVE_STEP;
+            let time = view.start + i as f32 * CURVE_STEP;
             [f64::from(time), f64::from(value(time))]
         })
         .collect();

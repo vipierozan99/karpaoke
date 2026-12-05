@@ -110,6 +110,13 @@ impl Hit {
     pub fn is_played(&self) -> bool {
         self.kind != HitKind::Dropped
     }
+
+    /// How far its move goes, as a share of the joint's full move for a
+    /// drum hit: all the way for an accent, otherwise as far as its place
+    /// in the bar gives.
+    pub fn reach(&self) -> f32 {
+        if self.accent { 1.0 } else { self.size }
+    }
 }
 
 /// The drums of a song, read as rhythm.

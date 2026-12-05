@@ -256,17 +256,16 @@ impl Choreographer {
             // No drums to follow: mark the beats instead.
             return reach * beat.map_or(0.0, |(_, beat)| self.keeping_time(beat.time));
         }
-        let size = |hit: Hit| if hit.accent { 1.0 } else { hit.size };
         let joins = |hit: &Hit| self.joins(fish, Joint::Tail, hit);
         let own = kick
             .and_then(|kick| pulse(kick, time, length, |index| joins(&kick[index])))
-            .map(size);
+            .map(|hit| hit.reach());
         // The snare hits the head is too slow for.
         let for_head = snare.and_then(|snare| {
             pulse(snare, time, length, |index| {
                 !self.place_in_run(snare, index).is_multiple_of(2) && joins(&snare[index])
             })
-            .map(size)
+            .map(|hit| hit.reach())
         });
         let Some(flap) = own.into_iter().chain(for_head).reduce(f32::max) else {
             return 0.0;
