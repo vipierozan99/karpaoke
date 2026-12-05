@@ -118,7 +118,7 @@ pub fn draw(
                 (DOWNBEAT, "first beat of a bar"),
                 (
                     PHRASE,
-                    "phrase start, how the dancers share it, and how intense it is",
+                    "phrase start, how the dancers share it, how intense it is, and whether it is at half time",
                 ),
                 (WANTED, "wanted position"),
             ] {
@@ -286,7 +286,12 @@ fn draw_grid(plot: &mut PlotUi<'_>, choreographer: &Choreographer, view: View, t
             let (figure, _) = choreographer.figure_at(phrase);
             let intensity = choreographer.intensity_at(phrase);
             let corner = PlotPoint::new(f64::from(phrase), top);
-            let label = format!(" {} {:.0}%", figure.name(), intensity * 100.0);
+            let half = if choreographer.rhythm().half_time_at(phrase) {
+                ", half time"
+            } else {
+                ""
+            };
+            let label = format!(" {} {:.0}%{half}", figure.name(), intensity * 100.0);
             plot.text(
                 Text::new("", corner, label)
                     .anchor(egui::Align2::LEFT_TOP)

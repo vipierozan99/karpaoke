@@ -20,9 +20,17 @@
 //! - **Phrases.** Bars come in phrases, mostly of four, found from where the
 //!   song changes. The fill comes in a phrase's last bar, so there a hit
 //!   outside the groove needs to stand out less.
+//! - **Half time.** Where the song is fast, moving on every hit looks
+//!   frantic and asks more of the motors than they can give. There each
+//!   drum moves the fish at most once in each half of the bar, on its
+//!   strongest hit there: a kick on every beat flaps on the first and third,
+//!   and a snare on the second and fourth still nods on both. Fills and the
+//!   hits that bring the drums in are played whole.
 
 use crate::analysis::{Analysis, Event};
-use crate::meter::{Beat, GRID_SLACK_SECS, Grid, Place};
+use std::collections::HashMap;
+
+use crate::meter::{Beat, GRID_SLACK_SECS, Grid, Place, SLOTS_PER_BEAT};
 use crate::phrase;
 
 /// The drums told apart by the analysis, and the joint each one moves.
@@ -72,6 +80,9 @@ pub struct Feel {
     /// How many beats the fish hold still after the hits that bring the
     /// drums in.
     pub entry_breath: f32,
+    /// Bars faster than this many beats a minute are danced at half time.
+    /// Zero for never.
+    pub half_time_above: f32,
 }
 
 /// What a drum hit is to the dance.
@@ -83,7 +94,8 @@ pub enum HitKind {
     /// pickup, a kick thrown in.
     Extra,
     /// Not played: too soft outside the pattern, the same hit heard on
-    /// another drum, or in the stillness after the drums come in.
+    /// another drum, in the stillness after the drums come in, or left out
+    /// at half time.
     Dropped,
 }
 
@@ -129,6 +141,10 @@ pub struct Rhythm {
     /// Which of `drums` the tail and the head follow.
     tail: Option<usize>,
     head: Option<usize>,
+    /// When each bar starts, in seconds, and whether it is danced at half
+    /// time.
+    bar_starts: Vec<f32>,
+    half_time: Vec<bool>,
 }
 
 impl Rhythm {
@@ -190,6 +206,14 @@ impl Rhythm {
             drop_doubles(first, second);
         }
         hold_after_entries(&mut drums, &grid, feel.entry_breath);
+        let half_time: Vec<bool> = bar_starts
+            .iter()
+            .map(|&start| {
+                feel.half_time_above > 0.0
+                    && 60.0 / grid.beat_secs(start + GRID_SLACK_SECS) > feel.half_time_above
+            })
+            .collect();
+        halve(&mut drums, &places, grid.slots(), &half_time);
         number_fills(&mut drums, &places);
 
         let named = |name: &str| drums.iter().position(|(drum, _)| *drum == name);
@@ -201,7 +225,19 @@ impl Rhythm {
             drums,
             tail,
             head,
+            bar_starts,
+            half_time,
         }
+    }
+
+    /// Whether the bar at `time` is danced at half time.
+    pub fn half_time_at(&self, time: f32) -> bool {
+        self.bar_starts
+            .partition_point(|&start| start <= time)
+            .checked_sub(1)
+            .and_then(|bar| self.half_time.get(bar))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// When each phrase of the song starts, in seconds, in order. A song
@@ -311,6 +347,47 @@ fn read_hit(
         fill: None,
         kind,
         strength: event.strength,
+    }
+}
+
+/// In the bars danced at half time, leave each drum only its strongest
+/// played hit in each half of the bar, the earlier of two as strong. In a
+/// bar of an odd number of beats, in the whole bar. Accents are kept: a
+/// fill or an entry is played whole.
+fn halve(
+    drums: &mut [(&'static str, Vec<Hit>)],
+    places: &[Vec<Option<Place>>],
+    slots: usize,
+    half_time: &[bool],
+) {
+    let group = if (slots / SLOTS_PER_BEAT).is_multiple_of(2) {
+        slots / 2
+    } else {
+        slots
+    };
+    let candidate = |hit: &Hit, place: &Option<Place>| -> Option<(usize, usize)> {
+        let place = (*place)?;
+        (half_time.get(place.bar).copied().unwrap_or(false) && hit.is_played() && !hit.accent)
+            .then_some((place.bar, place.slot / group))
+    };
+    for ((_, hits), places) in drums.iter_mut().zip(places) {
+        // The hit kept in each half bar, by number.
+        let mut kept: HashMap<(usize, usize), usize> = HashMap::new();
+        for (index, (hit, place)) in hits.iter().zip(places).enumerate() {
+            if let Some(half) = candidate(hit, place) {
+                let best = kept.entry(half).or_insert(index);
+                if hit.size > hits[*best].size {
+                    *best = index;
+                }
+            }
+        }
+        for (index, (hit, place)) in hits.iter_mut().zip(places).enumerate() {
+            if let Some(half) = candidate(hit, place)
+                && kept.get(&half) != Some(&index)
+            {
+                hit.kind = HitKind::Dropped;
+            }
+        }
     }
 }
 
@@ -490,6 +567,7 @@ mod tests {
         hit_salience: 0.3,
         soft_hit: 0.6,
         entry_breath: 2.0,
+        half_time_above: 145.0,
     };
 
     /// The times of a drum pattern, given as places in the bar counted in
@@ -516,6 +594,72 @@ mod tests {
             }
         }
         Rhythm::read(&song, &beats(seconds), FEEL)
+    }
+
+    /// Twelve bars at 160 beats a minute: a kick on the first and third
+    /// beats and the half beat after each, and a snare on the second and
+    /// fourth with a fill in the eighth bar.
+    fn fast(half_time_above: f32) -> Rhythm {
+        let beat = 0.375;
+        let bar = 4.0 * beat;
+        let on = |places: &[f32]| -> Vec<f32> {
+            (0..12)
+                .flat_map(|b| places.iter().map(move |p| b as f32 * bar + p * beat))
+                .collect()
+        };
+        let mut snare = on(&[1.0, 3.0]);
+        snare.extend([
+            7.0 * bar + 3.25 * beat,
+            7.0 * bar + 3.5 * beat,
+            7.0 * bar + 3.75 * beat,
+        ]);
+        snare.sort_by(f32::total_cmp);
+        let song = Song::new(18)
+            .part("kick", 0.4, &[(0.0, 18.0)], &on(&[0.0, 0.5, 2.0, 2.5]))
+            .part("snare", 0.4, &[(0.0, 18.0)], &snare)
+            .build();
+        let feel = Feel {
+            half_time_above,
+            ..FEEL
+        };
+        Rhythm::read(&song, &crate::meter::testing::beats_every(18, beat), feel)
+    }
+
+    #[test]
+    fn a_fast_song_is_danced_at_half_time() {
+        let (beat, bar) = (0.375, 1.5);
+        let rhythm = fast(145.0);
+        assert!(rhythm.half_time_at(3.0 * bar));
+        let kick = rhythm.tail().unwrap();
+        let played = |time: f32| at(kick, time).is_played();
+        // Two kicks in each half of the bar: the one on the beat flaps.
+        assert_eq!(
+            [0.0, 0.5, 2.0, 2.5].map(|b| played(4.0 * bar + b * beat)),
+            [true, false, true, false]
+        );
+        // The snare on the second and fourth still nods on both.
+        let snare = rhythm.head().unwrap();
+        assert!(at(snare, 4.0 * bar + beat).is_played());
+        assert!(at(snare, 4.0 * bar + 3.0 * beat).is_played());
+        // The fill is played whole.
+        for b in [3.25, 3.5, 3.75] {
+            let hit = at(snare, 7.0 * bar + b * beat);
+            assert!(hit.is_played() && hit.accent, "fill hit at beat {b}");
+        }
+    }
+
+    #[test]
+    fn a_song_slower_than_the_threshold_keeps_every_hit() {
+        let (beat, bar) = (0.375, 1.5);
+        for rhythm in [fast(170.0), fast(0.0)] {
+            assert!(!rhythm.half_time_at(3.0 * bar));
+            let kick = rhythm.tail().unwrap();
+            assert!(at(kick, 4.0 * bar + 0.5 * beat).is_played());
+        }
+        // At 120 beats a minute the usual threshold leaves a song alone.
+        let rhythm = read(16, &pattern(&[0.0, 1.0, 2.0, 3.0], 0, 8), &[], &[]);
+        assert!(!rhythm.half_time_at(4.0));
+        assert!(at(rhythm.tail().unwrap(), 4.5).is_played());
     }
 
     fn at(hits: &[Hit], time: f32) -> Hit {

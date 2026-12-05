@@ -271,6 +271,12 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
         "",
         "smaller dancing in thinner sections",
     );
+    slider(
+        &mut style.half_time_above,
+        250.0,
+        " bpm",
+        "half time above this tempo (0: never)",
+    );
     ui.checkbox(
         &mut style.figures,
         "dancers change figure with the phrase and pass fills around",

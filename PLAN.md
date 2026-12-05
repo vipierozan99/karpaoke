@@ -200,6 +200,9 @@ code and its module docs have the detail.
 - **Figures:** the dancing fish do not all make every move. Each phrase has
   a figure: together, split (some on the kick, some on the snare) or trade
   (taking the bars in turn). A fill is passed around, one hit to each dancer.
+- **Half time:** in bars faster than a set tempo (145 beats a minute by
+  default), each drum moves the fish at most once in each half of the bar,
+  on its strongest hit there. Fills and entries are played whole.
 - **Section intensity:** each phrase is as intense as the band is full in
   it, against the song's fullest phrases, and the dancing shrinks with it, as
   far as the style's section dynamics say: a thin intro or verse is danced
@@ -351,10 +354,10 @@ daemon.
    wanted versus simulated joint positions on a scrolling view. Still to do:
    sync calibration with a click track and a flash, in place of the manual
    offset slider.
-6. **Rhythm (done) and structure (in progress):** beats and bars, the drums
-   read as groove, fills and entries, phrases found from where the mix
-   changes, and the dancing sized by each phrase's intensity. Still to do:
-   half-time movement on fast songs.
+6. **Rhythm and structure (done):** beats and bars, the drums read as
+   groove, fills and entries, phrases found from where the mix changes, the
+   dancing sized by each phrase's intensity, and half time where the song
+   is fast.
 7. **Parts and several fish (done):** every part of the song with its
    notable moments, lead and backing voices, automatic casting onto one to
    six fish, and dance figures shared between the dancers.

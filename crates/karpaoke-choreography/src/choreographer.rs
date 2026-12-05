@@ -384,6 +384,7 @@ impl Choreographer {
             hit_salience: self.style.hit_salience,
             soft_hit: self.style.soft_hit,
             entry_breath: self.style.entry_breath,
+            half_time_above: self.style.half_time_above,
         };
         if self.rhythm_for != Some(feel) {
             self.rhythm = Rhythm::read(&self.analysis, &self.beats, feel);

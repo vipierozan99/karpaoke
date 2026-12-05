@@ -11,7 +11,7 @@ use crate::analysis::Analysis;
 /// tracker reports both on the same grid, so this only absorbs rounding.
 const SAME_BEAT_SECS: f32 = 0.03;
 /// Each beat is cut in this many places: sixteenth notes in common time.
-const SLOTS_PER_BEAT: usize = 4;
+pub(crate) const SLOTS_PER_BEAT: usize = 4;
 /// The beats in a bar, for a song too short to show its own.
 const USUAL_METER: usize = 4;
 /// How far, in seconds, the analysis can place a hit from where it belongs
@@ -231,9 +231,15 @@ pub(crate) mod testing {
 
     /// Two beats a second, four to the bar, so a bar every two seconds.
     pub(crate) fn beats(seconds: u32) -> Vec<Beat> {
-        (0..seconds * 2)
+        beats_every(seconds, 0.5)
+    }
+
+    /// A beat every `beat_secs` for `seconds`, four to the bar.
+    pub(crate) fn beats_every(seconds: u32, beat_secs: f32) -> Vec<Beat> {
+        let count = (seconds as f32 / beat_secs) as usize;
+        (0..count)
             .map(|i| Beat {
-                time: i as f32 * 0.5,
+                time: i as f32 * beat_secs,
                 downbeat: i % 4 == 0,
             })
             .collect()
