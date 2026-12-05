@@ -14,7 +14,7 @@ then "sings" drums and guitar solos, lags the sound, and ignores the beat. This
 project closes that gap:
 
 - The mouth follows the vocals only, with proportional opening.
-- The tail and head follow beat, downbeat and phrase.
+- The tail and head follow the drums, bar and phrase.
 - Movement starts on time, because the fish sees the audio before it is heard.
 - Movement size follows the song's energy and structure.
 
@@ -88,38 +88,33 @@ One Cargo workspace:
   graphics dependencies.
 - **`karpaoke-actuator`:** the actuator model, as plain deterministic code.
 - **`karpaoke-choreography`:** reads a song's analysis, casts the fish for its
-  parts, and decides where each fish's joints should be at each moment. No
-  audio or graphics dependencies.
+  voices, reads the drums as rhythm, and decides where each fish's joints
+  should be at each moment. No audio or graphics dependencies.
 - **`karpaoke-sim`:** the Bevy app with the fish, tuning panel and timeline.
 
-The daemon becomes a fourth crate when passthrough is built.
+The daemon becomes a fifth crate when passthrough is built.
+
+`./check.sh` runs the formatter, the lints, the type checker and the tests
+for both languages.
 
 ### Python: the offline analysis worker
 
 The models that make it realistic live here, in `worker/`, run with `uv`.
 
-- **Separation into parts (built):** Demucs splits the song into stems. Its
-  four-stem model gives vocals, drums and bass; its six-stem model adds guitar,
-  piano and the rest. The drum stem is split again into kick, snare and hi-hat
-  by where each hit's energy sits: a hit is a kick when the band below 120 Hz
-  rises and a snare when the band from 250 Hz to 5 kHz does, and each has to
-  hold its own against the other's spill, since a boomy kick puts a good deal
-  into the snare's band. A hit in both keeps a strength in each on the same
-  scale, and the choreography gives it to one. Two models take about as long
-  as the song lasts on the development machine's CPU.
+- **Separation into parts (built):** Demucs splits the song into vocals,
+  drums, bass, guitar, piano and the rest. The drum stem is split again into
+  kick, snare and hi-hat by where each hit's energy sits. It takes about as
+  long as the song lasts on the development machine's CPU.
 - **Lead and backing voices (built, first pass):** a karaoke model splits the
   vocal stem into the lead voice and the voices behind it. It runs in its own
-  environment through `uvx`, because its dependencies clash with the beat
-  tracker's, and adds one to two minutes per song. The split only counts when
-  the backing is loud enough against the lead. A singer's own doubled takes
-  come out as backing, which is wrong by name but still looks right on fish.
-- **Notable moments (built):** every part is described the same way: how much
-  of the song it is, its level over time, the spans where it plays, and its
-  events (a note, syllable or hit starting). Each event has a salience: sharp,
-  loud onsets after a silence stand out most. The choreography never needs to
+  environment through `uvx` and adds one to two minutes per song. A singer's
+  own doubled takes come out as backing, which is wrong by name but still
+  looks right on fish.
+- **Notable moments (built):** every part is described the same way: its
+  level over time, the spans where it plays, and its events (a note, syllable
+  or hit starting), each with a salience. The choreography never needs to
   know which instrument a part is.
-- **Beat and downbeat (built):** the Beat This model. Beats set when the body
-  moves; hits on a beat set how far. It adds about ten seconds per song.
+- **Beat and downbeat (built):** the Beat This model.
 - **Structure (later):** verse and chorus detection, to size movement by song
   section.
 - **Lyric alignment (later, not needed yet):** WhisperX or the Montreal Forced
@@ -129,76 +124,39 @@ Run it with `uv run --project worker karpaoke-analyse <audio file>`. With
 `--stems` it keeps every stem as a WAV file to listen to, and starts from the
 kept stems next time, which makes tuning the later steps quick.
 
-### Casting and ensemble
+### Casting and choreography
 
-The analysis says what is in the song; a separate step decides which fish does
-what. It works for any number of fish.
+The analysis says what is in the song; the choreography crate decides which
+fish does what. It works for any number of fish. All of this is built; the
+code and its module docs have the detail.
 
-- **Roles:** a role is a list of voices to sing, in order of preference. A
-  fish sings the first of them that is heard and dances when none is.
-- **Singers only:** the only roles are lead and backing. No fish plays an
-  instrument or the drums; those parts are still analysed, since the drums
-  drive the dancing and the rest help find the highlights.
-- **Automatic casting:** the first fish sings the lead and every other fish
-  the backing voices. A fish on its own sings every voice. Where the song has
-  no backing voices the other fish only dance.
-- **Ensemble rules:** the fish with the spotlight turns its head out fully
-  and the other singers turn less. Every fish dances the same way whenever it
-  is not singing.
-- **The drums move the bodies:** a kick flaps the tail and a snare nods the
-  head. Nothing moves just to keep time, so the fish do what the drummer does
-  and are still when the drums stop. Snare hits too close together for the
-  head are shared out, head then tail then head, and hits faster than a move
-  can be held are each cut short, so a roll reads as separate hits. Only a
-  voice turns a head out to sing. A song with no drums at all falls back on a
-  small move on each beat.
+- **Singers only:** a role is a list of voices to sing, in order of
+  preference. The first fish sings the lead and the others the backing
+  voices; a fish on its own sings every voice. No fish plays an instrument
+  or the drums. Those parts are still analysed, since the drums drive the
+  dancing and the rest help find the highlights.
+- **Singing:** while its voice is heard a fish turns its head out and its
+  mouth follows the voice's smoothed loudness. One singer has the spotlight
+  and turns out fully; the others turn less.
+- **Dancing to the drums:** a fish dances whenever it is not singing. A kick
+  flaps the tail and a snare nods the head. Nothing moves just to keep time,
+  so the fish are still when the drums stop. A song with no drums falls back
+  on a small move on each beat.
 - **Drums read as rhythm:** which hits count and how big each move is comes
-  from reading the drums against the beat, not from how loud each hit came
-  out.
-  - *Grid:* every hit is given its place in its bar, to a quarter of a beat.
-  - *Groove:* a place in the bar that is hit in most of the bars around
-    belongs to the pattern the drums are repeating, and a hit there always
-    counts. The bars before and the bars after are each tried, so a section
-    plays its own pattern from its first bar to its last.
-  - *Departures:* a hit outside the groove has to stand out to count.
-    Several in one bar are a fill and are played big. A kick and a snare
-    that fall together are one hit, kept on the drum whose groove it is in.
-  - *Entries:* the few hits that bring the drums in after a bar of rest are
-    played big, and then the fish hold still for two beats before picking up
-    the groove, so the entry stands on its own.
-  - *Metric weight:* a move is sized by where its hit falls in the bar: the
-    first beat most, then the middle of the bar, the other beats, the half
-    beats and the quarters.
-  - *Phrases:* found from where the song changes. Each bar is scored by how
-    much the mix changes at its start (a voice starting or stopping, the
-    drums coming in), and the song is cut into phrases that start on the
-    big changes and are four bars long wherever they can be. In the last
-    bar of a phrase, where fills come, a hit outside the groove needs to
-    stand out less. The timeline marks where each phrase starts.
-  - *Mended bars:* where the beat tracker marks two beats as the start of
-    the same bar, so that a bar of four comes out as one and three, the
-    pieces are put back together.
-- **Figures:** the fish that are dancing do not all make every move. Each
-  phrase has a figure: *together* in the fuller half of the phrases, and in
-  the ones between either *split* (every other dancer on the kick with its
-  tail, the ones between on the snare with their heads) or *trade* (they
-  take the bars in turn). A fill is passed around, one hit to each dancer,
-  and the hits that bring the drums in are everybody's. A fish dancing on
-  its own makes every move. A switch in the panel turns this off, and the
-  timeline names each phrase's figure.
-- **Beats, not seconds:** anything that describes the music (how long a rest
-  is, which hits belong together, how long to hold still) is measured in
-  beats of the song's own tempo, taken from the beats around that moment.
-  Seconds are kept for what the motors and the analysis can do: how long a
-  move is held, how fast the head can nod, timing slack.
-- **Smoothed mouth:** the mouth follows a voice's loudness averaged over about
-  a tenth of a second, so it shapes syllables without chattering.
-- **Highlights:** the beats that outweigh the bars around them: a band hit, a
-  section starting, parts coming back in after a stop. A groove that repeats
-  has none. On one, a singing fish dips its head, and a dancing fish makes
-  the move for that hit a full one. One hit is always one move, and a
-  highlight with no drum hit on it moves no dancer.
-- **By hand:** the simulator has a part picker per fish, to try other casts.
+  from reading the drums against the beat grid, not from how loud each hit
+  came out. Hits in the groove the drums repeat always count, fills and
+  entries are played big, and a move is sized by where its hit falls in the
+  bar.
+- **Phrases:** the bars are grouped into phrases, mostly of four, cut where
+  the mix changes.
+- **Figures:** the dancing fish do not all make every move. Each phrase has
+  a figure: together, split (some on the kick, some on the snare) or trade
+  (taking the bars in turn). A fill is passed around, one hit to each dancer.
+- **Highlights:** on the beats that outweigh the bars around them, a singing
+  fish dips its head and a dancing fish makes its move a full one.
+- **Beats, not seconds:** anything that describes the music is measured in
+  beats of the song's own tempo. Seconds are kept for what the motors can do.
+- **By hand:** the simulator has a voice picker per fish, to try other casts.
 
 Still to do: telling several lead singers apart, so the fish can take turns
 at the lead.
@@ -283,11 +241,10 @@ The model runs at a fixed step, independent of frame rate.
 
 ### Debug timeline
 
-A scrolling view of what the fish act on: a lane per voice (its level and
-where it sings, in the colour of the fish cast for it), a lane each for the
-kick and the snare (a stem per hit: in the joint's colour for the groove,
-white for a fill or an entry, faint when not played), the
-beats, and commanded versus simulated joint positions for the selected fish.
+A scrolling view of what the fish act on: a lane per voice, a lane each for
+the kick and the snare with a mark per hit, the beats, each phrase start with
+the dancers' figure, and commanded versus simulated joint positions for the
+selected fish.
 
 ### Other requirements
 
@@ -297,9 +254,8 @@ beats, and commanded versus simulated joint positions for the selected fish.
   frame time.
 - **Sync offset:** the display adds a frame or two that speakers do not.
   Calibrate with a click track and a flash.
-- **Multiple fish (built):** one to six fish in a ring (two side by side,
-  three in a triangle, four in a square), each with its own motors, cast
-  automatically or by hand.
+- **Multiple fish (built):** one to six fish in a ring, each with its own
+  motors, cast automatically or by hand.
 
 ### What it cannot show
 
@@ -312,7 +268,7 @@ Motor noise, slack in the mechanism, and how the rubber skin deforms.
 - Vocal stem versus full mix.
 - Mouth openness from the vocal loudness envelope and syllable onsets.
 - Phonemes from aligned lyrics: closed on "m/b/p", wide on "ah".
-- Beat and downbeat: tail on the beat, head on downbeats or phrase starts.
+- Drums: tail on the kick, head on the snare, sized by place in the bar.
 - Structure and energy: small in verses, big in choruses, idle in breaks.
 - Tempo: half-time movement on fast songs.
 
@@ -329,7 +285,7 @@ Motor noise, slack in the mechanism, and how the rubber skin deforms.
 - Idle behaviour: small twitches, turning to the audience at phrase starts.
 - Randomised variation so it never loops identically.
 - Extra joints: eyes, fins, gills, body bend.
-- Several fish: lead, backing vocals, bass line.
+- Several fish: which figures the dancers take, and when.
 
 ## Coexisting with eva-assistant
 
@@ -361,19 +317,21 @@ the daemon.
 2. **File playback (done):** play a local file, with the audio as the clock.
 3. **Offline analysis (done):** the worker separates vocals and drums and
    writes the cache; the simulator loads it for the open file.
-4. **Choreography (first pass done):** sing during sung phrases, dance between
-   them (tail on each beat, head on each bar, sized by the drums), with each
-   joint commanded early to cancel its lag. Still to tune by eye and ear.
-5. **Debug timeline (done):** the voices, kick and snare, the beats, and wanted versus
-   simulated joint positions on a scrolling view. Sync calibration with
-   a click track and a flash is still to do; for now there is a manual offset
-   slider.
-6. **Beats (done) and structure:** beat and downbeat tracking is in. Still to
+4. **Choreography (first pass done):** sing while the voice is heard, dance
+   to the drums the rest of the time, with each joint commanded early to
+   cancel its lag. Still to tune by eye and ear.
+5. **Debug timeline (done):** the voices, kick and snare, beats, phrases and
+   wanted versus simulated joint positions on a scrolling view. Sync
+   calibration with a click track and a flash is still to do; for now there
+   is a manual offset slider.
+6. **Rhythm (done) and structure:** beats and bars, the drums read as groove,
+   fills and entries, and phrases found from where the mix changes. Still to
    do: movement size by song section, and half-time movement on fast songs.
 7. **Parts and several fish (first pass done):** every part of the song with
-   its notable moments, lead and backing voices, automatic casting onto one to
-   six fish. Still to do: judge the separation and the casting by ear on more
-   songs, especially one with a real choir, and phrase-level trading.
+   its notable moments, lead and backing voices, automatic casting onto one
+   to six fish, and dance figures shared between the dancers. Still to do:
+   judge the separation and the casting by ear on more songs, especially one
+   with a real choir, and several lead singers taking turns.
 8. **Passthrough:** the daemon. Virtual sink, delay buffer, forward to speakers,
    no dropouts. The simulator takes its joint targets from the daemon.
 9. **Live analysis:** a lighter model for songs heard for the first time,

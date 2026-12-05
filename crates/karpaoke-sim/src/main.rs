@@ -2,7 +2,8 @@
 //! the first argument. If the worker has analysed the file, the fish sings
 //! and dances to it; otherwise its joints are driven by hand from a panel.
 //!
-//! Drag to turn the camera, scroll to zoom.
+//! Drag to turn the camera, drag with the middle button to slide the view,
+//! scroll to zoom.
 
 mod audio;
 mod camera;
