@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 /// The file layout this code reads. The worker writes the same number.
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Analysis {
@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn reads_what_the_worker_writes() {
-        let json = r#"{"version":3,"file":"a.mp3","duration":2.5,"envelope_rate":100,
+        let json = r#"{"version":4,"file":"a.mp3","duration":2.5,"envelope_rate":100,
             "beats":{"times":[0.5,1.0],"downbeats":[0.5]},
             "parts":{
                 "vocals":{"presence":0.4,"level":[0.1,0.2],"spans":[[0.25,1.5]],

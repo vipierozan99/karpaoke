@@ -101,8 +101,12 @@ The models that make it realistic live here, in `worker/`, run with `uv`.
 - **Separation into parts (built):** Demucs splits the song into stems. Its
   four-stem model gives vocals, drums and bass; its six-stem model adds guitar,
   piano and the rest. The drum stem is split again into kick, snare and hi-hat
-  by where each hit's energy sits. Two models take about as long as the song
-  lasts on the development machine's CPU.
+  by where each hit's energy sits: a hit is a kick when the band below 120 Hz
+  rises and a snare when the band from 250 Hz to 5 kHz does, and each has to
+  hold its own against the other's spill, since a boomy kick puts a good deal
+  into the snare's band. A hit in both keeps a strength in each on the same
+  scale, and the choreography gives it to one. Two models take about as long
+  as the song lasts on the development machine's CPU.
 - **Lead and backing voices (built, first pass):** a karaoke model splits the
   vocal stem into the lead voice and the voices behind it. It runs in its own
   environment through `uvx`, because its dependencies clash with the beat

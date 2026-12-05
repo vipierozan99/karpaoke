@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 # Bump when the JSON layout or the meaning of a field changes.
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 
 # The sample rate and channel count Demucs works at. The song is decoded to
 # this once and every step reads that copy.
@@ -59,17 +59,34 @@ VOICE_SPLIT_MODEL = "UVR_MDXNET_KARA_2.onnx"
 MIN_BACKING_RATIO = 0.25
 
 # The drum stem is split into these parts by where a hit's energy sits, in Hz.
+# The kick is the only drum with much below 120 Hz. Between there and 250 Hz
+# the kick's body and the snare's are about as loud as each other, so that
+# stretch is left out as telling nothing.
 DRUM_BANDS = {
     "kick": (30, 120),
-    "snare": (180, 3500),
+    "snare": (250, 5000),
     "hihat": (7000, 16000),
 }
-
-# A drum event counts as a hit of a band when the band's energy jumps by at
-# least this share of one of the band's big jumps, and a big jump is this
-# percentile of the jumps at all drum events.
-DRUM_HIT_THRESHOLD = 0.25
-DRUM_BIG_JUMP_PERCENTILE = 90
+# A hit's energy in a band is how far the band rises from its quietest in
+# the frames just before the hit to its loudest in the frames just after. A
+# kick's low end takes a few frames to swell after its click.
+DRUM_RISE_FRAMES_BEFORE = 3
+DRUM_RISE_FRAMES_AFTER = 5
+# Kick and snare are measured against the same loud hit, so that a hit heard
+# in both can be given to the louder. A loud hit is this percentile of the
+# hits that are not faint, and a faint one is under this share of the
+# loudest. The hi-hat, far quieter, is measured against its own.
+DRUM_LOUD_PERCENTILE = 90
+DRUM_FAINT_SHARE = 0.1
+# A drum event is a hit of a band when its strength there, from 0 to 1
+# against a loud hit, is at least this.
+DRUM_HIT_THRESHOLD = 0.3
+# Every drum spills into the other's band, so a kick or a snare is only
+# heard where its band has at least this share of the other's energy. A
+# snare puts next to nothing in the kick's band. A kick puts up to half as
+# much in the snare's as in its own, more the boomier it is.
+KICK_OVER_SNARE = 0.25
+SNARE_OVER_KICK = 0.4
 
 # A part is "present" when its share of the song's loudness is at least this.
 # Stems of instruments that are not in the song come out as faint noise.
@@ -368,10 +385,9 @@ def describe(stem: np.ndarray, mix: np.ndarray, rate: int) -> dict:
 def drum_parts(drums: np.ndarray, whole: dict, rate: int) -> dict[str, dict]:
     """Split the drum part's events into kick, snare and hi-hat.
 
-    A drum event belongs to every band whose energy jumps at that moment, so
-    a kick and a hi-hat struck together count for both. A jump is measured
-    against the band's own big jumps, which keeps one drum's spill into
-    another band from counting as a hit there.
+    Each event is given to the drums whose bands rise at that moment. A kick
+    and a snare struck together count for both, with strengths on the same
+    scale, so whoever reads them can tell which was louder.
     """
     names = list(DRUM_BANDS)
     events = [Event(**event) for event in whole["events"]]
@@ -380,18 +396,33 @@ def drum_parts(drums: np.ndarray, whole: dict, rate: int) -> dict[str, dict]:
         spec = spectrogram(drums)
         bin_hz = rate / FFT_SIZE
         frames = [int(round(event.time * ENVELOPE_RATE)) for event in events]
+        rises = {}
         for name, (low, high) in DRUM_BANDS.items():
             band = spec[:, int(low / bin_hz) : int(high / bin_hz) + 1].astype(np.float64)
             energy = (band**2).sum(axis=1)
-            rise = np.maximum(np.diff(energy, prepend=energy[:1]), 0)
-            # The rise can land a frame either side of the picked onset.
-            jumps = np.array([rise[max(frame - 1, 0) : frame + 2].max() for frame in frames])
-            big = np.percentile(jumps, DRUM_BIG_JUMP_PERCENTILE)
-            if big <= 0:
+            rises[name] = np.array(
+                [
+                    energy[frame : frame + DRUM_RISE_FRAMES_AFTER + 1].max(initial=0.0)
+                    - energy[max(frame - DRUM_RISE_FRAMES_BEFORE, 0) : frame + 1].min(initial=0.0)
+                    for frame in frames
+                ]
+            ).clip(min=0.0)
+
+        kick, snare, hihat = rises["kick"], rises["snare"], rises["hihat"]
+        loud = loud_hit(np.maximum(kick, snare))
+        heard = {
+            "kick": (kick, loud, kick >= KICK_OVER_SNARE * snare),
+            "snare": (snare, loud, snare >= SNARE_OVER_KICK * kick),
+            "hihat": (hihat, loud_hit(hihat), np.ones(len(events), dtype=bool)),
+        }
+        for name, (rise, reference, clear) in heard.items():
+            if reference <= 0:
                 continue
-            for event, jump in zip(events, jumps / big):
-                if jump >= DRUM_HIT_THRESHOLD:
-                    by_band[name].append(Event(event.time, float(min(jump, 1.0)), 0.0))
+            # Energy to loudness, so a hit half as loud is half as strong.
+            strengths = np.sqrt(np.minimum(rise / reference, 1.0))
+            for event, strength, is_clear in zip(events, strengths, clear):
+                if is_clear and strength >= DRUM_HIT_THRESHOLD:
+                    by_band[name].append(Event(event.time, float(strength), 0.0))
 
     parts = {}
     for name in names:
@@ -405,6 +436,14 @@ def drum_parts(drums: np.ndarray, whole: dict, rate: int) -> dict[str, dict]:
             "events": events_json(scored),
         }
     return parts
+
+
+def loud_hit(rises: np.ndarray) -> float:
+    """The rise of a loud hit among `rises`, leaving the faint ones out."""
+    if rises.size == 0 or rises.max() <= 0:
+        return 0.0
+    clear = rises[rises >= DRUM_FAINT_SHARE * rises.max()]
+    return float(np.percentile(clear, DRUM_LOUD_PERCENTILE))
 
 
 def loudness_share(stem: np.ndarray, mix: np.ndarray) -> float:
