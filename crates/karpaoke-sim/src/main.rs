@@ -7,6 +7,7 @@
 
 mod audio;
 mod camera;
+mod capture;
 mod fish;
 mod icon;
 mod link;
@@ -40,6 +41,7 @@ fn main() {
                 fish::spawn_scene,
                 camera::spawn,
                 audio::panel::open_from_args,
+                capture::limits_from_env,
             ),
         )
         .add_systems(
@@ -55,6 +57,8 @@ fn main() {
                 camera::orbit,
                 camera::fit_scene,
                 icon::set,
+                capture::play_from_env,
+                capture::screenshot_from_env,
             ),
         )
         .add_systems(

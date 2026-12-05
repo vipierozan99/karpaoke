@@ -109,6 +109,8 @@ pub struct Rig {
     pub selected: usize,
     /// Servo settings for each joint, the same on every fish.
     pub servo: [ServoParams; Joint::COUNT],
+    /// Joints the motors cannot move at the same time.
+    pub exclusive: Vec<[Joint; 2]>,
     pub manual: [ManualJoint; Joint::COUNT],
     /// Move to the song when its analysis is loaded, instead of by hand.
     pub follow_song: bool,
@@ -124,6 +126,7 @@ impl Default for Rig {
             fish: Vec::new(),
             selected: 0,
             servo: [ServoParams::default(); Joint::COUNT],
+            exclusive: Vec::new(),
             manual: [ManualJoint {
                 target: 0.0,
                 wave: TestWave {
@@ -149,7 +152,7 @@ impl Rig {
     pub fn limits(&self) -> karpaoke_core::Limits {
         karpaoke_core::Limits {
             joints: self.servo.map(|servo| servo.limits),
-            exclusive: Vec::new(),
+            exclusive: self.exclusive.clone(),
         }
     }
 

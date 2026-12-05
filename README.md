@@ -140,6 +140,19 @@ panel takes over from that.
   thinner sections are danced and the tempo above which a song goes to half
   time.
 
+To try it unattended, the environment can set the motors' limits, start the
+song part way in and save a screenshot, then quit. With `PIPEWIRE_NODE`
+pointing at a null sink, nothing is heard:
+
+```sh
+pactl load-module module-null-sink sink_name=karpaoke_quiet
+PIPEWIRE_NODE=karpaoke_quiet KARPAOKE_PLAY_FROM=40 \
+KARPAOKE_LIMITS='{"joints":[{"max_speed":6.7,"max_accel":300},
+  {"max_speed":2,"max_accel":50,"max_hold":6},{"max_speed":3,"max_accel":60}]}' \
+KARPAOKE_SCREENSHOT=/tmp/sim.png KARPAOKE_SCREENSHOT_AFTER=14 \
+cargo run -p karpaoke-sim -- path/to/song.mp3
+```
+
 The dev build links Bevy dynamically for quick iteration. To build a binary
 you can hand to someone else:
 
