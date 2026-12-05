@@ -230,10 +230,15 @@ The choreographer knows the limits too (built):
 - **Joints that cannot move at once:** a joint gives way to one before it
   in mouth, head, tail order, so a tail on the head's motor keeps still
   while the head is out.
-- **Hold:** a singing head with a hold limit is held out for the limit,
-  rests just under half its travel for half as long, and turns out again
-  while the singing lasts. A first pass: it does not yet wait for a phrase
-  to end, or pass the singing to another fish.
+- **Hold:** a singing head with a hold limit rests just under half its
+  travel for half the limit before it has been out for the whole limit,
+  then turns out again while the singing lasts. A rest starts at a phrase
+  start if one comes in the second half of the hold, and ends at one if one
+  comes soon enough after, so the head turns with the song. A resting fish
+  gives up the spotlight, and a dancer free for the whole rest sings its
+  part meanwhile, head out, so the singing passes along the fish. Seen in
+  the simulator on "Your Love" with a 6 s limit: the lead rests on a phrase
+  start and a backing singer takes the spotlight.
 
 On the test songs, a motor of 4 travels/s and 100 travels/s² or better makes
 95 to 99% of every move this way, on time. Slower ones lose most where the
@@ -588,7 +593,7 @@ daemon.
        delay (done).
     3. Fitted paths (done): the daemon fits each joint's path to the
        limits, so moves start early and land on time.
-    4. The choreographer reads the limits (done, first pass): move lengths,
+    4. The choreographer reads the limits (done): move lengths,
        joints that cannot move at once, and how long the head may be held
        out.
     5. The device output in the daemon and the `karpaoke-wire` crate,

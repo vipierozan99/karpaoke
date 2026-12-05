@@ -55,6 +55,9 @@ const FULLEST_SHARE: f32 = 0.9;
 const HOLD_REST: f32 = 0.4;
 /// How long it rests before it turns out again, as a share of the hold.
 const HOLD_REST_SHARE: f32 = 0.5;
+/// A rest starts at the start of a phrase if one comes after this share of
+/// the hold, and before the hold runs out.
+const HOLD_EARLIEST_REST: f32 = 0.5;
 
 pub struct Choreographer {
     analysis: Analysis,
@@ -84,10 +87,26 @@ pub struct Choreographer {
     /// When each bar starts, in seconds.
     bars: Vec<f32>,
     /// For each fish, the stretches it sings through, head out, as (start,
-    /// end) in seconds, in order. Worked out for the cast and the head's
-    /// timing in `stretches_for`; None after the cast changes.
+    /// end) in seconds, in order.
     stretches: Vec<Vec<(f32, f32)>>,
-    stretches_for: Option<(f32, f32)>,
+    /// For each fish, the stretches it rests its head in while singing,
+    /// having held it out as long as its motor may, in order.
+    rests: Vec<Vec<(f32, f32)>>,
+    /// Dancers singing for a singer while it rests, in time order.
+    stand_ins: Vec<StandIn>,
+    /// The head's timing and hold limit that `stretches`, `rests` and
+    /// `stand_ins` were worked out for; None after the cast or the phrases
+    /// change.
+    stretches_for: Option<(f32, f32, Option<f32>)>,
+}
+
+/// A dancer singing a singer's part while the singer rests its head.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StandIn {
+    start: f32,
+    end: f32,
+    singer: usize,
+    fish: usize,
 }
 
 impl Choreographer {
@@ -114,6 +133,8 @@ impl Choreographer {
             cast,
             beats,
             stretches: Vec::new(),
+            rests: Vec::new(),
+            stand_ins: Vec::new(),
             stretches_for: None,
         }
     }
@@ -218,8 +239,20 @@ impl Choreographer {
             .max(self.time_for(Joint::Tail, style.tail_flap))
     }
 
-    /// The part fish number `fish` is singing at `time`, if it is singing.
+    /// The part fish number `fish` is singing at `time`, if it is singing:
+    /// its own, or the part of a singer it is standing in for.
     pub fn singing(&self, fish: usize, time: f32) -> Option<&str> {
+        self.own_part(fish, time).or_else(|| {
+            let stand_in = self
+                .stand_ins
+                .iter()
+                .find(|s| s.fish == fish && s.start <= time && time < s.end)?;
+            self.own_part(stand_in.singer, time)
+        })
+    }
+
+    /// The part of its own role fish number `fish` is singing at `time`.
+    fn own_part(&self, fish: usize, time: f32) -> Option<&str> {
         self.cast
             .get(fish)?
             .sings
@@ -228,12 +261,22 @@ impl Choreographer {
             .find(|name| self.part(name).is_some_and(|part| self.playing(part, time)))
     }
 
+    /// Whether fish number `fish` is resting its head at `time`, having held
+    /// it out as long as its motor may.
+    fn resting(&self, fish: usize, time: f32) -> bool {
+        self.rests
+            .get(fish)
+            .is_some_and(|rests| within(rests, time))
+    }
+
     /// The fish that has the spotlight at `time`: the lead voice if one is
     /// singing, otherwise the singing fish whose part is loudest in the
-    /// song. The lower-numbered fish wins a tie.
+    /// song. The lower-numbered fish wins a tie. A fish resting its head
+    /// gives the spotlight up.
     pub fn spotlight(&self, time: f32) -> Option<usize> {
-        let singers =
-            (0..self.cast.len()).filter_map(|fish| Some((fish, self.singing(fish, time)?)));
+        let singers = (0..self.cast.len())
+            .filter(|&fish| !self.resting(fish, time))
+            .filter_map(|fish| Some((fish, self.singing(fish, time)?)));
         let mut best: Option<(usize, (bool, f32))> = None;
         for (fish, name) in singers {
             let rank = (
@@ -284,7 +327,7 @@ impl Choreographer {
             } else {
                 style.head_support
             };
-            if self.resting_from_hold(fish, time) {
+            if self.resting(fish, time) {
                 out = out.min(HOLD_REST);
             }
             // Turned out to sing, it still marks the song's highlights: a
@@ -469,6 +512,8 @@ impl Choreographer {
         if self.rhythm_for != Some(feel) {
             self.rhythm = Rhythm::read(&self.analysis, &self.beats, feel);
             self.rhythm_for = Some(feel);
+            // The rests start and end with the phrases.
+            self.stretches_for = None;
             self.figures = ensemble::figures(&self.analysis, &self.rhythm);
             self.intensities = intensities(&ensemble::phrase_fullness(
                 &self.analysis,
@@ -484,36 +529,20 @@ impl Choreographer {
     }
 
     /// Smooth the voices again if the style has changed.
-    /// Whether fish number `fish`, singing at `time`, has held its head out
-    /// as long as its motor may, and is resting it. It holds for the limit,
-    /// rests for a share of it, and turns out again, for as long as it
-    /// sings.
-    fn resting_from_hold(&self, fish: usize, time: f32) -> bool {
-        let Some(hold) = self
+    /// Work out again the stretches each fish sings through, where it rests
+    /// its head, and who stands in for it, if the cast, the head's timing,
+    /// its hold limit or the phrases have changed.
+    fn refresh_stretches(&mut self) {
+        let hold = self
             .limits
             .as_ref()
             .and_then(|limits| limits.joint(Joint::Head).max_hold)
-            .filter(|&hold| hold > 0.0)
-        else {
-            return false;
-        };
-        let Some(&(start, _)) = self.stretches.get(fish).and_then(|stretches| {
-            let next = stretches.partition_point(|&(_, end)| end < time);
-            stretches.get(next).filter(|&&(start, _)| start <= time)
-        }) else {
-            return false;
-        };
-        (time - start) % (hold * (1.0 + HOLD_REST_SHARE)) >= hold
-    }
-
-    /// Work out again the stretches each fish sings through, if the cast or
-    /// the head's timing has changed.
-    fn refresh_stretches(&mut self) {
-        let timing = (self.style.head_turn_early, self.style.head_linger);
-        if self.stretches_for == Some(timing) {
+            .filter(|&hold| hold > 0.0);
+        let key = (self.style.head_turn_early, self.style.head_linger, hold);
+        if self.stretches_for == Some(key) {
             return;
         }
-        let (early, linger) = timing;
+        let (early, linger, _) = key;
         self.stretches = self
             .cast
             .iter()
@@ -536,7 +565,20 @@ impl Choreographer {
                 merged
             })
             .collect();
-        self.stretches_for = Some(timing);
+        let phrases = self.rhythm.phrases();
+        self.rests = self
+            .stretches
+            .iter()
+            .map(|stretches| match hold {
+                Some(hold) => stretches
+                    .iter()
+                    .flat_map(|&stretch| rests_within(stretch, hold, phrases))
+                    .collect(),
+                None => Vec::new(),
+            })
+            .collect();
+        self.stand_ins = stand_ins(&self.stretches, &self.rests);
+        self.stretches_for = Some(key);
     }
 
     fn refresh_voices(&mut self) {
@@ -581,6 +623,74 @@ fn intensities(fullness: &[f32]) -> Vec<f32> {
             }
         })
         .collect()
+}
+
+/// Whether `time` falls in one of `stretches`, which are in order.
+fn within(stretches: &[(f32, f32)], time: f32) -> bool {
+    let next = stretches.partition_point(|&(_, end)| end <= time);
+    stretches.get(next).is_some_and(|&(start, _)| start <= time)
+}
+
+/// Where a head singing through `stretch` rests, if it may be held out for
+/// at most `hold` seconds: a rest of [`HOLD_REST_SHARE`] of the hold before
+/// it turns out again. A rest starts at the start of a phrase if one comes
+/// late enough in the hold, and ends at one if one comes soon enough after
+/// the rest is long enough, so the head turns with the song.
+fn rests_within((start, end): (f32, f32), hold: f32, phrases: &[f32]) -> Vec<(f32, f32)> {
+    let rest = hold * HOLD_REST_SHARE;
+    let mut rests = Vec::new();
+    let mut out_since = start;
+    while out_since + hold < end {
+        let deadline = out_since + hold;
+        let from = phrases
+            .iter()
+            .rev()
+            .find(|&&p| p <= deadline && p >= out_since + hold * HOLD_EARLIEST_REST)
+            .copied()
+            .unwrap_or(deadline);
+        let rested = from + rest;
+        let until = phrases
+            .iter()
+            .find(|&&p| p >= rested && p <= rested + rest)
+            .copied()
+            .unwrap_or(rested)
+            .min(end);
+        rests.push((from, until));
+        out_since = until;
+    }
+    rests
+}
+
+/// For each singer's rest, the lowest-numbered fish free to sing for it:
+/// one not singing itself, nor standing in for another, at any time in the
+/// rest.
+fn stand_ins(stretches: &[Vec<(f32, f32)>], rests: &[Vec<(f32, f32)>]) -> Vec<StandIn> {
+    let overlaps = |a: (f32, f32), b: (f32, f32)| a.0 < b.1 && b.0 < a.1;
+    let mut stand_ins: Vec<StandIn> = Vec::new();
+    let mut all: Vec<(usize, (f32, f32))> = rests
+        .iter()
+        .enumerate()
+        .flat_map(|(singer, rests)| rests.iter().map(move |&rest| (singer, rest)))
+        .collect();
+    all.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
+    for (singer, rest) in all {
+        let free = (0..stretches.len()).find(|&fish| {
+            fish != singer
+                && !stretches[fish].iter().any(|&s| overlaps(s, rest))
+                && !stand_ins
+                    .iter()
+                    .any(|s| s.fish == fish && overlaps((s.start, s.end), rest))
+        });
+        if let Some(fish) = free {
+            stand_ins.push(StandIn {
+                start: rest.0,
+                end: rest.1,
+                singer,
+                fish,
+            });
+        }
+    }
+    stand_ins
 }
 
 /// The hit among `hits` whose move is being held at `time`, going by
@@ -714,9 +824,47 @@ mod tests {
         // The voice sings from 2 s to 4 s; the head turns out at 1.75 s.
         let start = 2.0 - fish.style.head_turn_early;
         assert!(fish.target(0, Joint::Head, start + 0.1) > 0.5);
-        let resting = fish.target(0, Joint::Head, start + 0.6);
+        let (from, until) = fish.rests[0][0];
+        assert!(from > start && from <= start + 0.5, "{from}");
+        let resting = fish.target(0, Joint::Head, f32::midpoint(from, until));
         assert!(resting > 0.0 && resting <= HOLD_REST, "got {resting}");
-        assert!(fish.target(0, Joint::Head, start + 0.8) > 0.5);
+        assert!(fish.target(0, Joint::Head, until + 0.05) > 0.5);
+        // Its mouth sings on.
+        assert!(fish.target(0, Joint::Mouth, f32::midpoint(from, until)) > 0.0);
+    }
+
+    #[test]
+    fn a_dancer_sings_for_a_singer_resting_its_head() {
+        let mut fish = even(Choreographer::new(song(), 2));
+        fish.set_cast(vec![Role::of("vocals"), Role::dancer()]);
+        let mut held = limits(20.0);
+        held.joints[Joint::Head.index()].max_hold = Some(0.5);
+        fish.limits = Some(held);
+        fish.target(0, Joint::Head, 0.0);
+        let (from, until) = fish.rests[0][0];
+        let middle = f32::midpoint(from, until);
+        assert_eq!(fish.singing(1, middle), Some("vocals"));
+        assert!(
+            fish.target(1, Joint::Head, middle) > 0.9,
+            "out, in the spotlight"
+        );
+        assert!(fish.target(0, Joint::Head, middle) <= HOLD_REST);
+        assert_eq!(fish.singing(1, until + 0.05), None, "and dances again");
+    }
+
+    #[test]
+    fn rests_turn_with_the_phrases_where_they_can() {
+        // Out from 0 s to 30 s, held at most 10 s, resting 5 s at a time.
+        let none = rests_within((0.0, 30.0), 10.0, &[]);
+        assert_eq!(none, vec![(10.0, 15.0), (25.0, 30.0)]);
+        // A phrase at 8 s starts the rest early, and one at 14 s ends it
+        // late enough for a full rest.
+        let phrased = rests_within((0.0, 30.0), 10.0, &[8.0, 14.0, 22.0]);
+        assert_eq!(phrased[0], (8.0, 14.0));
+        // A phrase too early in the hold, or too late after the rest, is
+        // not waited for.
+        let early = rests_within((0.0, 12.0), 10.0, &[3.0, 30.0]);
+        assert_eq!(early, vec![(10.0, 12.0)]);
     }
 
     #[test]
