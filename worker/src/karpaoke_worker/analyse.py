@@ -32,13 +32,11 @@ CHANNELS = 2
 # Values per second in every level list, and the time grid events sit on.
 ENVELOPE_RATE = 100
 
-# Which Demucs model each stem is taken from. The four-stem model separates
-# vocals, drums and bass best; only the six-stem model knows guitar and piano.
-# "other" comes from the six-stem model so that it excludes those two.
-STEM_MODELS = {
-    "htdemucs": ("vocals", "drums", "bass"),
-    "htdemucs_6s": ("guitar", "piano", "other"),
-}
+# The Demucs model the stems come from, and the stems it gives. Guitar and
+# piano are in "other": the six-stem model that separates them took as long
+# again and barely changed the performance.
+STEM_MODEL = "htdemucs"
+STEMS = ("vocals", "drums", "bass", "other")
 
 # The tool that splits the vocal stem into the lead voice and the voices
 # behind it, and the model it uses. It runs in its own environment because
@@ -265,22 +263,21 @@ def separate(mix: np.ndarray, rate: int) -> dict[str, np.ndarray]:
     mean, std = reference.mean(), reference.std()
     scaled = ((signal - mean) / std)[None]
 
-    stems = {}
-    for model_name, wanted in STEM_MODELS.items():
-        model = get_model(model_name)
-        model.eval()
-        if (model.samplerate, model.audio_channels) != (rate, mix.shape[1]):
-            raise ValueError("the song was not decoded to the format Demucs expects")
-        # Demucs shifts the audio by a random amount before separating it. A
-        # fixed seed makes the same file give the same analysis every time.
-        torch.manual_seed(0)
-        with torch.no_grad():
-            separated = apply_model(model, scaled, device="cpu", progress=True)[0]
-        separated = separated * std + mean
-        for name, stem in zip(model.sources, separated, strict=True):
-            if name in wanted:
-                stems[name] = stem.T.contiguous().numpy()
-    return stems
+    model = get_model(STEM_MODEL)
+    model.eval()
+    if (model.samplerate, model.audio_channels) != (rate, mix.shape[1]):
+        raise ValueError("the song was not decoded to the format Demucs expects")
+    # Demucs shifts the audio by a random amount before separating it. A
+    # fixed seed makes the same file give the same analysis every time.
+    torch.manual_seed(0)
+    with torch.no_grad():
+        separated = apply_model(model, scaled, device="cpu", progress=True)[0]
+    separated = separated * std + mean
+    return {
+        name: stem.T.contiguous().numpy()
+        for name, stem in zip(model.sources, separated, strict=True)
+        if name in STEMS
+    }
 
 
 def load_stems(directory: Path, frames: int) -> dict[str, np.ndarray] | None:
@@ -288,14 +285,13 @@ def load_stems(directory: Path, frames: int) -> dict[str, np.ndarray] | None:
     and they are as long as the song.
     """
     stems = {}
-    for names in STEM_MODELS.values():
-        for name in names:
-            path = directory / f"{name}.wav"
-            if not path.exists():
-                return None
-            stems[name] = read_wav(path)
-            if stems[name].shape != (frames, CHANNELS):
-                return None
+    for name in STEMS:
+        path = directory / f"{name}.wav"
+        if not path.exists():
+            return None
+        stems[name] = read_wav(path)
+        if stems[name].shape != (frames, CHANNELS):
+            return None
     return stems
 
 

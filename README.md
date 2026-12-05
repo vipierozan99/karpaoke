@@ -39,7 +39,7 @@ audio file ──► worker (Python, offline) ──► analysis.json (cached pe
 ```
 
 1. **Analysis (offline).** The worker splits the song into stems with
-   [Demucs]: vocals, drums, bass, guitar, piano and the rest. It splits the
+   [Demucs]: vocals, drums, bass and the rest. It splits the
    drums into kick, snare and hi-hat, and can separate the lead voice from the
    backing voices. Then it finds beats and downbeats with [Beat This].
    Every part is described the same way: its level over time, the spans where
