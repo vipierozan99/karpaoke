@@ -41,7 +41,7 @@ music app ───────────────────────�
     ├─ first whole listen: record it ──► worker ──► analysis, cached per track
     ├─ later listens: the exact place, by matching the sound
     ├─ choreographer: song, cast and style ──► joint targets, 200 ms ahead
-    └─ Unix socket ──► simulator, `karpaoke-daemon status`, serial/servos (later)
+    └─ Unix socket ──► simulator, `karpaoke-daemon status`, the fish over USB (planned)
 ```
 
 The daemon never sits in the audio path: the music goes straight from the
@@ -97,7 +97,8 @@ computed that much ahead. A client that cannot take a batch within 20 ms is
 dropped. The simulator is one client, a model of the servos; it also keeps
 a choreographer of its own, in step with the daemon's cast and style, only
 to draw the timeline. `karpaoke-daemon status` is another, which prints what
-it gets. Real servos will be the next.
+it gets. A real fish will be the next output, inside the daemon rather than
+on the socket (see Hardware below).
 
 ### Sync calibration (planned)
 
@@ -134,12 +135,130 @@ The plan, in order:
    notice the sound coming first from about 45 ms, and the picture first from
    about 125 ms.
 
-### Output abstraction
+### Hardware (planned)
 
-The daemon emits one stream of timestamped joint targets (mouth, head, tail)
-to every client of its socket. Today the clients are the simulator and the
-status command; a serial port for real servos will be one more. Nothing
-upstream knows which. Adding hardware later means writing one new output.
+The daemon decides what the fish express and when; the firmware decides how
+the motors do it. The daemon knows a joint's limits as a few numbers and
+nothing else: not whether it is a servo or a DC motor, not the PWM, the
+control gains or the sensor readings. The firmware knows the motors and
+nothing of songs, beats or casts.
+
+```
+                         karpaoke-daemon
+┌──────────────────────────────────────────────────────────────────┐
+│  stage / choreographer: the music, and for each output its rig    │
+│        │                (the joints' limits and delay)            │
+│        ▼ frames(now, rig) for every output                        │
+│  ┌──────────────┬───────────────┬─────────────────────────────┐  │
+│  │ socket client│ socket client │ device output               │  │
+│  │ (simulator)  │ (status)      │  serial port, hotplug       │  │
+│  │              │               │  frames → binary            │  │
+│  │              │               │  clock offset (ping/pong)   │  │
+│  │              │               │  Hello → rig                │  │
+│  └──────┬───────┴───────┬───────┴──────────────┬──────────────┘  │
+└─────────┼───────────────┼──────────────────────┼─────────────────┘
+          ▼ Unix socket   ▼                      ▼ USB serial
+       simulator       status          firmware: calibration, control
+                                       loop, safety, its own clock
+```
+
+**No separate bridge.** Talking to the device is transport, like the Unix
+socket, not knowledge of the hardware, so it lives in the daemon: one
+module (`device.rs`) that `send_all` treats like any other client, with a
+serial writer where a socket client has a stream. A separate process would
+add a unit to supervise, a hop on a timing path, and a way round for the
+tray to hear of faults. It becomes worth it only if the fish sits on
+another machine, and the module moves out cheaply then.
+
+**The rig.** What a device tells the daemon about itself, and all the
+choreographer may know of the hardware:
+
+- Per joint: `max_speed` (travels a second), `max_accel` (travels a second
+  squared), `delay` (seconds before it starts to move; it replaces the
+  lead), and optionally `max_hold` (how long it may be held away from rest).
+  Speed and acceleration describe a servo and a DC motor with a sensor
+  alike; the shortest time for a move of size A is about A/v + v/a, which
+  is what limits short moves on a geared motor.
+- Per device: how many fish and which joints each has, joints that cannot
+  move at once (`[[head, tail]]` on the Billy Bass models with one motor
+  for both), protocol version and device ID.
+
+`max_hold` is for a DC motor held against its return spring: a head turned
+out for a whole chorus is a stalled motor heating up, and only the
+choreographer can ease off or take turns. The firmware measures the rest
+at startup, by running each joint end to end, and reports what it found.
+
+**Limits are applied in the daemon, and again in the firmware for
+safety.** The firmware can only clip what it is given; the choreographer
+sees ahead, so it starts a move early enough to land on the beat, or makes
+it smaller when there is no time:
+
+```
+ wanted: a full flap on the kick      firmware alone: late and short
+ 1.0 ┤        ┌──┐                    1.0 ┤
+     │        │  │                        │          ╱╲
+ 0.0 ┼────────┘  └────                0.0 ┼────────╱    ╲──
+              ▲ kick                                ▲ kick
+
+ shaped in the daemon: started early, peak on the kick
+ 1.0 ┤        ╱╲
+     │      ╱    ╲
+ 0.0 ┼────╱        ╲──
+              ▲ kick
+```
+
+Style values tuned to the default servo today (`tail_flap_length`,
+`head_fastest`) come from the rig instead, and a last pass fits each
+joint's path to its speed and acceleration. With several outputs the show
+takes the strictest limits; each output keeps its own delay. `Show` carries
+the rig in use, so the simulator models the real fish while one is
+connected.
+
+**Timing.** The frames as they are suit hardware: 10 ms steps, 200 ms
+ahead, sent every 50 ms. Each step is sent four times, so a lost batch
+changes nothing, and the daemon can stall for about 150 ms before a fish
+notices. Six fish come to about 720 bytes a batch, 15 kB/s, and a 7 kB
+buffer on the device. A batch replaces everything from its start on, so a
+seek or a pause needs nothing more. The firmware interpolates the steps for
+a 1 kHz control loop.
+
+**Clocks.** The firmware knows only its own clock. The daemon pings it
+about once a second, keeps the offset, and stamps each batch in device
+time. Crystal drift, a few ms a minute, is taken up by the pings.
+
+```
+ firmware                         daemon (device output)
+    │ startup: runs each joint end to end, finds limits and centre
+    │── Hello{ver, fish, joints, limits, exclusive} ─►│ rig → choreographer
+    │◄─ Ping{t_host} ─────────────────────────────────│
+    │── Pong{t_dev} ─────────────────────────────────►│ clock offset
+    │◄─ Frames{from in t_dev, step, poses} every 50 ms│
+    │── Status{buffered_until, faults} ──────────────►│ tray: "fish 2 stalled"
+    │── Positions{t, pos}, ~20 Hz, optional ─────────►│ timeline: wanted vs measured
+    │ no frames for 300 ms: eases to rest, then motors off
+```
+
+**Inside the firmware:**
+
+```
+ Frames ─► [ring buffer] ─► [interpolate, 1 kHz] ─► [safety limiter]
+                                                         │ target
+             ┌───────────────────────────────────────────▼
+             │  [PID] ─► [H-bridge, PWM at 25 kHz, above hearing]
+             │    ▲                      │
+             │    └── [hall sensor → 0..1, from calibration]
+             │
+  [watchdog] [stall and current check] [heat budget per joint]
+```
+
+**Protocol changes:**
+
+- Socket (`karpaoke-link`): `Command::Lead` becomes `Command::Rig {fish,
+  joints, exclusive}`; `Show` gains `rig`; an optional `Positions` lets a
+  client send measured positions back for the timeline.
+- Serial: binary, `postcard` with COBS framing, carrying `Hello`,
+  `Ping`/`Pong`, `Frames`, `Status`, `Positions` and `Rest`, in a small
+  `no_std` crate (`karpaoke-wire`) that the firmware builds too.
 
 ## Languages
 
@@ -154,7 +273,9 @@ Long-running, must never drop audio.
 - **Player and tray:** `zbus` for MPRIS, `ksni` for the tray icon.
 - **Simulator:** Bevy (3D), with `bevy_egui` and `egui_plot` for the tuning
   panel and the debug timeline.
-- **Hardware, later:** `serialport` to a microcontroller driving servos.
+- **Hardware (planned):** `serialport` in the daemon's device output, and
+  `postcard` over COBS to the firmware. Firmware in Rust with Embassy on a
+  Raspberry Pi Pico, sharing the `karpaoke-wire` crate.
 
 One Cargo workspace:
 
@@ -297,7 +418,10 @@ The hardware will most likely be servos, so the model is two numbers per joint:
 
 Inertia, torque limits and overshoot are left out until there is a real servo
 to measure. The model sits behind a small interface (target in, position out)
-so a fuller one can replace it then.
+so a fuller one can replace it then. With the rig (see Hardware), the model
+takes its numbers from the connected fish, and a DC motor against a spring,
+with a sensor and a control loop, is a second model behind the same
+interface.
 
 The model runs at a fixed step, independent of frame rate.
 
@@ -403,7 +527,11 @@ daemon.
    already know what is playing.
 10. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
 11. **Eva integration:** a direct speech feed, so the fish can lip-sync Eva.
-12. **Hardware:** serial output from the daemon, servos and a real fish.
+12. **Hardware:** the rig in the protocol and the choreographer, a device
+    output in the daemon, firmware on a Pico, and a real fish. First, before
+    buying: measure what the choreography asks of each joint (top speed,
+    reversals, head and tail at once), model a DC motor with a sensor in the
+    simulator, and build the control loop on a bench motor.
 
 Extras, not needed now:
 
@@ -413,6 +541,9 @@ Extras, not needed now:
 
 ## Open questions
 
-- Buy a Billy Bass and refit it with servos, or build a fish from scratch?
+- Which fish: leaning to a Billy Bass with its own DC motors and a hall
+  sensor at each joint for closed-loop control, falling back to its
+  motors open loop, or to servos in the same shell. Which model years have
+  a separate head and tail motor, and is there room for the sensors?
 - Whether the microphone measurement of the output delay is steady enough
   across rooms and volumes to keep one number per device.
