@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+/// Parts the worker cuts out of another part: the drums told apart, and
+/// the voices told apart.
+const DERIVED_PARTS: [&str; 5] = ["kick", "snare", "hihat", "lead", "backing"];
 /// The file layout this code reads. The worker writes the same number.
 const FORMAT_VERSION: u32 = 4;
 
@@ -125,6 +128,15 @@ impl Analysis {
             .map(|(name, part)| (name.as_str(), part))
     }
 
+    /// The parts in the song that have a sound of their own, leaving out
+    /// the ones cut out of another part: counting those as well would count
+    /// the drums and the voice twice.
+    pub fn own_parts(&self) -> impl Iterator<Item = &Part> {
+        self.present_parts()
+            .filter(|(name, _)| !DERIVED_PARTS.contains(name))
+            .map(|(_, part)| part)
+    }
+
     /// Loudness of the named part `time` seconds in. Zero if the part is not
     /// in the song, has no level of its own, or `time` is outside the song.
     pub fn level(&self, part: &str, time: f32) -> f32 {
@@ -173,29 +185,14 @@ impl Part {
             .is_some_and(|&(start, _)| start - early <= time)
     }
 
-    /// The most recent event at or before `time`.
-    pub fn event_before(&self, time: f32) -> Option<Event> {
-        let after = self.events.partition_point(|event| event.time <= time);
-        Some(self.events[after.checked_sub(1)?])
-    }
-
-    /// The events after `from` and up to `to`, in time order.
-    pub fn events_between(&self, from: f32, to: f32) -> &[Event] {
-        let first = self.events.partition_point(|event| event.time <= from);
-        let after = self.events.partition_point(|event| event.time <= to);
-        &self.events[first..after.max(first)]
-    }
-
-    /// The strongest event within `window` seconds either side of `time`.
-    pub fn strongest_near(&self, time: f32, window: f32) -> Option<Event> {
-        let first = self
-            .events
-            .partition_point(|event| event.time < time - window);
-        self.events[first..]
-            .iter()
-            .take_while(|event| event.time <= time + window)
-            .copied()
-            .max_by(|a, b| a.strength.total_cmp(&b.strength))
+    /// The part's loudness averaged from `from` to `to` seconds, given how
+    /// many values a second its level has. Zero for a part with no level of
+    /// its own, or a stretch outside it.
+    pub fn mean_level(&self, rate: f32, from: f32, to: f32) -> f32 {
+        let first = ((from * rate) as usize).min(self.level.len());
+        let after = ((to * rate) as usize).clamp(first, self.level.len());
+        let level = &self.level[first..after];
+        level.iter().sum::<f32>() / level.len().max(1) as f32
     }
 
     /// The event that stands out most within `window` seconds of `time`.
@@ -348,24 +345,16 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_strongest_event_near_a_moment() {
-        let event = |time, strength| Event {
-            time,
-            strength,
-            salience: 0.0,
-        };
-        let part = Part {
-            events: vec![
-                event(0.9, 0.2),
-                event(1.02, 0.7),
-                event(1.05, 0.4),
-                event(1.5, 1.0),
-            ],
-            ..Part::default()
-        };
-        assert_eq!(part.strongest_near(1.0, 0.06).unwrap().strength, 0.7);
-        assert!(part.strongest_near(1.25, 0.06).is_none());
-        assert_eq!(part.event_before(1.03).unwrap().time, 1.02);
-        assert!(part.event_before(0.5).is_none());
+    fn averages_a_part_over_a_stretch_and_leaves_out_parts_cut_from_others() {
+        let song = testing::Song::new(4)
+            .part("drums", 0.4, &[(1.0, 2.0)], &[])
+            .part("kick", 0.4, &[(1.0, 2.0)], &[])
+            .build();
+        let drums = song.part("drums").unwrap();
+        assert_eq!(drums.mean_level(100.0, 1.0, 2.0), 1.0);
+        assert_eq!(drums.mean_level(100.0, 0.0, 2.0), 0.5);
+        assert_eq!(drums.mean_level(100.0, 9.0, 10.0), 0.0);
+        // The kick is the drums over again.
+        assert_eq!(song.own_parts().count(), 1);
     }
 }

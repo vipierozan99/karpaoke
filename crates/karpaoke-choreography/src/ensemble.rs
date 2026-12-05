@@ -7,8 +7,11 @@
 //! snare, or trading bars. A fill is passed around, one hit to each fish.
 
 use crate::analysis::Analysis;
-use crate::choreographer::DERIVED_PARTS;
+use crate::rhythm::Rhythm;
 
+/// A phrase can be split between kick and snare when each plays at least
+/// this many hits in it.
+const SPLIT_MIN_HITS: usize = 2;
 /// The figures the phrases between the full ones take in turn.
 const QUIET_FIGURES: [Figure; 2] = [Figure::Split, Figure::Trade];
 
@@ -47,12 +50,29 @@ impl Figure {
     }
 }
 
-/// The figure for each phrase of the song, given when each starts.
-///
-/// The fuller half of the phrases are danced together. `can_split` says,
-/// for each phrase, whether it has both a kick and a snare to split the
-/// dancers between.
-pub(crate) fn figures(analysis: &Analysis, phrases: &[f32], can_split: &[bool]) -> Vec<Figure> {
+/// The figure for each phrase of the song.
+pub(crate) fn figures(analysis: &Analysis, rhythm: &Rhythm) -> Vec<Figure> {
+    let phrases = rhythm.phrases();
+    // A phrase can be split between the drums if it has enough of both.
+    let can_split: Vec<bool> = (0..phrases.len())
+        .map(|phrase| {
+            let end = phrases.get(phrase + 1).copied().unwrap_or(f32::MAX);
+            [rhythm.tail(), rhythm.head()].into_iter().all(|drum| {
+                let played = drum
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|hit| hit.is_played() && phrases[phrase] <= hit.time && hit.time < end);
+                played.count() >= SPLIT_MIN_HITS
+            })
+        })
+        .collect();
+    choose(analysis, phrases, &can_split)
+}
+
+/// The figure for each phrase, given when each starts and whether it has
+/// both a kick and a snare to split the dancers between. The fuller half of
+/// the phrases are danced together.
+fn choose(analysis: &Analysis, phrases: &[f32], can_split: &[bool]) -> Vec<Figure> {
     let fullness: Vec<f32> = phrases
         .iter()
         .enumerate()
@@ -90,14 +110,8 @@ pub(crate) fn figures(analysis: &Analysis, phrases: &[f32], can_split: &[bool]) 
 fn fullness(analysis: &Analysis, start: f32, end: f32) -> f32 {
     let rate = analysis.envelope_rate;
     analysis
-        .present_parts()
-        .filter(|(name, _)| !DERIVED_PARTS.contains(name))
-        .map(|(_, part)| {
-            let from = ((start * rate) as usize).min(part.level.len());
-            let to = ((end * rate) as usize).clamp(from, part.level.len());
-            let level = &part.level[from..to];
-            level.iter().sum::<f32>() / level.len().max(1) as f32
-        })
+        .own_parts()
+        .map(|part| part.mean_level(rate, start, end))
         .sum()
 }
 
@@ -116,7 +130,7 @@ mod tests {
             .build();
         let phrases = [0.0, 8.0, 16.0, 24.0];
         assert_eq!(
-            figures(&song, &phrases, &[true; 4]),
+            choose(&song, &phrases, &[true; 4]),
             [
                 Figure::Split,
                 Figure::Together,
@@ -126,7 +140,7 @@ mod tests {
         );
         // With only one drum to follow there is nothing to split.
         assert_eq!(
-            figures(&song, &phrases, &[false; 4]),
+            choose(&song, &phrases, &[false; 4]),
             [
                 Figure::Trade,
                 Figure::Together,

@@ -50,12 +50,7 @@ fn changes(analysis: &Analysis, bar_starts: &[f32]) -> Vec<f32> {
             analysis
                 .present_parts()
                 .filter(|(_, part)| !part.level.is_empty())
-                .map(|(_, part)| {
-                    let from = ((start * rate) as usize).min(part.level.len());
-                    let to = ((end * rate) as usize).clamp(from, part.level.len());
-                    let level = &part.level[from..to];
-                    level.iter().sum::<f32>() / level.len().max(1) as f32
-                })
+                .map(|(_, part)| part.mean_level(rate, start, end))
                 .collect()
         })
         .collect();

@@ -25,127 +25,15 @@ use karpaoke_core::Joint;
 use crate::analysis::{Analysis, Part, level_at};
 use crate::cast::{self, Role};
 use crate::ensemble::{self, Figure};
+use crate::highlights::{pick_highlights, weigh_beats};
 use crate::meter::{self, Beat, GRID_SLACK_SECS, Grid};
 use crate::rhythm::{Feel, Hit, Rhythm};
+use crate::style::Style;
 
-/// A part's notable moment counts for a beat when it is this close to it.
-const HIGHLIGHT_WINDOW_SECS: f32 = 0.08;
-/// How much more a hit counts on the first beat of a bar.
-const DOWNBEAT_WEIGHT: f32 = 1.25;
-/// A beat is judged against this many beats either side of it: two bars
-/// each way in common time.
-const HIGHLIGHT_REACH_BEATS: usize = 8;
-/// A beat that outweighs its surroundings by this much gets the full bump.
-/// One that only just stands out gets half of it.
-const FULL_STANDOUT: f32 = 0.5;
 /// When hits come faster than a move can be held, each move is cut to this
 /// share of the time to the next hit, so the joint comes back between them
 /// and a roll reads as separate hits.
 const PULSE_SHARE: f32 = 0.6;
-/// A phrase can be split between kick and snare when each plays at least
-/// this many hits in it.
-const SPLIT_MIN_HITS: usize = 2;
-/// Parts cut out of another part. Counting them as well would count the
-/// drums and the voice twice.
-pub(crate) const DERIVED_PARTS: [&str; 5] = ["kick", "snare", "hihat", "lead", "backing"];
-
-/// The numbers that shape the movement. All times are in seconds, all
-/// positions are fractions of a joint's travel.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Style {
-    /// Voice level at which the mouth starts to open. Below it, the mouth is
-    /// shut.
-    pub mouth_closed_level: f32,
-    /// Voice level at which the mouth is fully open.
-    pub mouth_open_level: f32,
-    /// Bends the mouth's response to a voice. Below 1.0, quiet singing opens
-    /// the mouth more than its loudness alone would.
-    pub mouth_curve: f32,
-    /// The mouth follows a voice's loudness averaged over this long, so it
-    /// shapes syllables without chattering.
-    pub mouth_smoothing: f32,
-
-    /// How long before its part starts a fish begins turning its head out.
-    pub head_turn_early: f32,
-    /// How long after its part stops a fish keeps its head out.
-    pub head_linger: f32,
-    /// How far out a singing fish turns its head when another fish has the
-    /// spotlight.
-    pub head_support: f32,
-    /// How far the head nods on a full-strength snare hit while dancing. In
-    /// a song with no snare it nods on the first beat of each bar instead.
-    pub head_nod: f32,
-    /// Snare hits closer together than this are too fast for the head
-    /// alone: the head takes one, the tail the next, and so on.
-    pub head_fastest: f32,
-    /// How long a nod or a bump is held.
-    pub head_nod_length: f32,
-    /// How far the head dips back on a highlight of the song while it is
-    /// turned out to sing, as a share of how far out it is.
-    pub head_bump: f32,
-    /// How far a beat must outweigh the heaviest beats around it to be a
-    /// highlight, as a fraction of their weight. A beat weighs more the more
-    /// parts land a notable moment on it.
-    pub head_bump_standout: f32,
-
-    /// How far the tail flaps on a full-strength kick while dancing.
-    pub tail_flap: f32,
-    /// The same, while singing a voice.
-    pub tail_flap_singing: f32,
-    /// How long a flap is held.
-    pub tail_flap_length: f32,
-    /// A drum hit outside the groove moves the fish if it is at least this
-    /// notable. A hit in the groove always does.
-    pub hit_salience: f32,
-    /// How many beats the fish hold still after the hits that bring the
-    /// drums in following a rest, so those hits stand on their own.
-    pub entry_breath: f32,
-    /// How big the move is for a hit in the weakest place in the bar, a
-    /// quarter of a beat, as a fraction of one on the first beat.
-    pub soft_hit: f32,
-
-    /// How big the moves are in a song with no drums, where the fish keep
-    /// time with the beat instead, as a fraction of the full movement.
-    pub quiet_beat: f32,
-    /// Whether the dancing fish change figure from phrase to phrase and
-    /// pass fills around. Without it they all make every move.
-    pub figures: bool,
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Self {
-            mouth_closed_level: 0.05,
-            // A straight line from shut to wide. On the benchmark song this
-            // moved the mouth more than a curve that opens early, which held
-            // it near wide for almost half the singing.
-            mouth_open_level: 1.0,
-            mouth_curve: 1.0,
-            mouth_smoothing: 0.12,
-            head_turn_early: 0.25,
-            head_linger: 0.3,
-            head_support: 0.6,
-            head_nod: 0.5,
-            head_nod_length: 0.2,
-            head_fastest: 0.3,
-            head_bump: 0.5,
-            // On the test songs this picks a beat every two to six bars,
-            // mostly where a phrase or a section starts.
-            head_bump_standout: 0.1,
-            tail_flap: 1.0,
-            tail_flap_singing: 0.3,
-            // Long enough for the default servo to finish the swing; a shorter
-            // flap turns back part way.
-            tail_flap_length: 0.18,
-            hit_salience: 0.3,
-            soft_hit: 0.7,
-            entry_breath: 2.0,
-            quiet_beat: 0.4,
-            figures: true,
-        }
-    }
-}
-
 pub struct Choreographer {
     analysis: Analysis,
     pub style: Style,
@@ -461,22 +349,7 @@ impl Choreographer {
         if self.rhythm_for != Some(feel) {
             self.rhythm = Rhythm::read(&self.analysis, &self.beats, feel);
             self.rhythm_for = Some(feel);
-            // A phrase can be split between the drums if it has both.
-            let phrases = self.rhythm.phrases();
-            let can_split: Vec<bool> = (0..phrases.len())
-                .map(|phrase| {
-                    let end = phrases.get(phrase + 1).copied().unwrap_or(f32::MAX);
-                    [self.rhythm.tail(), self.rhythm.head()]
-                        .into_iter()
-                        .all(|drum| {
-                            let played = drum.unwrap_or_default().iter().filter(|hit| {
-                                hit.is_played() && phrases[phrase] <= hit.time && hit.time < end
-                            });
-                            played.count() >= SPLIT_MIN_HITS
-                        })
-                })
-                .collect();
-            self.figures = ensemble::figures(&self.analysis, phrases, &can_split);
+            self.figures = ensemble::figures(&self.analysis, &self.rhythm);
         }
     }
 
@@ -550,71 +423,6 @@ fn smooth(level: &[f32], reach: usize) -> Vec<f32> {
             let from = i.saturating_sub(reach);
             let to = (i + reach + 1).min(level.len());
             ((totals[to] - totals[from]) / (to - from) as f64) as f32
-        })
-        .collect()
-}
-
-/// How much of the band lands a notable moment on each beat: for every part
-/// with a sound of its own, its most notable moment near the beat, counted
-/// by how much of the song the part is. A beat the whole band hits together,
-/// or where parts come back in after a stop, weighs most.
-fn weigh_beats(analysis: &Analysis, beats: &[Beat]) -> Vec<f32> {
-    beats
-        .iter()
-        .map(|beat| {
-            let weight: f32 = analysis
-                .present_parts()
-                .filter(|(name, _)| !DERIVED_PARTS.contains(name))
-                .filter_map(|(_, part)| {
-                    let moment = part.most_notable_near(beat.time, HIGHLIGHT_WINDOW_SECS)?;
-                    Some(part.presence * moment.salience)
-                })
-                .sum();
-            // The first beat of a bar is where a hit matters most.
-            if beat.downbeat {
-                weight * DOWNBEAT_WEIGHT
-            } else {
-                weight
-            }
-        })
-        .collect()
-}
-
-/// Pick the highlights among the beats: those that outweigh the heaviest
-/// beats of the bars around them by at least `standout`, as a fraction, and
-/// the beats either side. A groove that repeats has none, however hard it
-/// hits; a band hit, or parts coming back in after a stop, is one.
-///
-/// Each beat is judged against the second heaviest of its surroundings, so
-/// one highlight does not hide another a bar away.
-fn pick_highlights(weights: &[f32], standout: f32) -> Vec<f32> {
-    (0..weights.len())
-        .map(|i| {
-            let weight = weights[i];
-            let from = i.saturating_sub(HIGHLIGHT_REACH_BEATS);
-            let to = (i + 1 + HIGHLIGHT_REACH_BEATS).min(weights.len());
-            let mut around: Vec<f32> = weights[from..i]
-                .iter()
-                .chain(&weights[i + 1..to])
-                .copied()
-                .collect();
-            around.sort_by(|a, b| b.total_cmp(a));
-            let usual = around.get(1).or(around.first()).copied().unwrap_or(0.0);
-            let before = i.checked_sub(1).map_or(0.0, |i| weights[i]);
-            let after = weights.get(i + 1).copied().unwrap_or(0.0);
-            if weight <= 0.0 || weight <= before || weight < after {
-                return 0.0;
-            }
-            // With silence all around, any hit stands out completely.
-            let over = if usual > 0.0 {
-                weight / usual - 1.0
-            } else {
-                f32::INFINITY
-            };
-            if over < standout {
-                return 0.0;
-            }
-            0.5 + 0.5 * (over / FULL_STANDOUT).min(1.0)
         })
         .collect()
 }

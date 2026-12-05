@@ -221,11 +221,6 @@ impl Rhythm {
     pub fn head(&self) -> Option<&[Hit]> {
         self.head.map(|drum| self.drums[drum].1.as_slice())
     }
-
-    /// The name of each drum that was read, in the order kick, snare.
-    pub fn drums(&self) -> impl Iterator<Item = &'static str> {
-        self.drums.iter().map(|(name, _)| *name)
-    }
 }
 
 /// The pattern one drum repeats, bar by bar.

@@ -8,13 +8,16 @@ mod analysis;
 pub mod cast;
 mod choreographer;
 mod ensemble;
+mod highlights;
 mod meter;
 mod phrase;
 mod rhythm;
+mod style;
 
 pub use analysis::{Analysis, Beats, Event, Part};
 pub use cast::{CASTABLE, Role};
-pub use choreographer::{Choreographer, Style};
+pub use choreographer::Choreographer;
 pub use ensemble::Figure;
 pub use meter::Beat;
 pub use rhythm::{Hit, HitKind, Rhythm};
+pub use style::Style;
