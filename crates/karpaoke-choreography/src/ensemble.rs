@@ -73,17 +73,7 @@ pub(crate) fn figures(analysis: &Analysis, rhythm: &Rhythm) -> Vec<Figure> {
 /// both a kick and a snare to split the dancers between. The fuller half of
 /// the phrases are danced together.
 fn choose(analysis: &Analysis, phrases: &[f32], can_split: &[bool]) -> Vec<Figure> {
-    let fullness: Vec<f32> = phrases
-        .iter()
-        .enumerate()
-        .map(|(phrase, &start)| {
-            let end = phrases
-                .get(phrase + 1)
-                .copied()
-                .unwrap_or(analysis.duration);
-            fullness(analysis, start, end)
-        })
-        .collect();
+    let fullness = phrase_fullness(analysis, phrases);
     let mut sorted = fullness.clone();
     sorted.sort_by(f32::total_cmp);
     let middle = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
@@ -101,6 +91,21 @@ fn choose(analysis: &Analysis, phrases: &[f32], can_split: &[bool]) -> Vec<Figur
                 Some(figure) => figure,
                 None => Figure::Together,
             }
+        })
+        .collect()
+}
+
+/// How full each phrase is, given when each starts: see [`fullness`].
+pub(crate) fn phrase_fullness(analysis: &Analysis, phrases: &[f32]) -> Vec<f32> {
+    phrases
+        .iter()
+        .enumerate()
+        .map(|(phrase, &start)| {
+            let end = phrases
+                .get(phrase + 1)
+                .copied()
+                .unwrap_or(analysis.duration);
+            fullness(analysis, start, end)
         })
         .collect()
 }

@@ -17,6 +17,13 @@
 //!
 //! One singing fish has the spotlight and turns all the way out; the others
 //! turn part way.
+//!
+//! The dancing is sized by the section of the song it is in: each phrase has
+//! an intensity, how full the band is in it against the song's fullest
+//! phrases, and the moves shrink with it as far as the style says. The size
+//! changes at the start of a phrase, where the song changes, so a chorus
+//! comes in big at once. Singing is not scaled: a fish sings out whatever
+//! the section.
 
 use std::collections::HashMap;
 
@@ -34,6 +41,10 @@ use crate::style::Style;
 /// share of the time to the next hit, so the joint comes back between them
 /// and a roll reads as separate hits.
 const PULSE_SHARE: f32 = 0.6;
+/// A phrase's intensity is its fullness against the phrase this share of the
+/// way up the song's phrases from the thinnest, not against the fullest, so
+/// one short burst does not make the rest of the song look thin.
+const FULLEST_SHARE: f32 = 0.9;
 pub struct Choreographer {
     analysis: Analysis,
     pub style: Style,
@@ -55,6 +66,8 @@ pub struct Choreographer {
     rhythm_for: Option<Feel>,
     /// The figure the dancers take through each phrase of `rhythm`.
     figures: Vec<Figure>,
+    /// How intense each phrase of `rhythm` is, from 0.0 to 1.0.
+    intensities: Vec<f32>,
     /// When each bar starts, in seconds.
     bars: Vec<f32>,
 }
@@ -75,6 +88,7 @@ impl Choreographer {
             rhythm: Rhythm::default(),
             rhythm_for: None,
             figures: Vec::new(),
+            intensities: Vec::new(),
             bars: Grid::new(&beats).bar_starts(),
             analysis,
             style: Style::default(),
@@ -198,13 +212,15 @@ impl Choreographer {
             return out * (1.0 - style.head_bump * highlight);
         }
 
+        let size = self.size_at(time);
         let Some(snare) = self.rhythm.head() else {
             // No snare to follow: mark the bars instead.
-            return beat
-                .filter(|(_, beat)| beat.downbeat)
-                .map_or(0.0, |(_, beat)| {
-                    style.head_nod * self.keeping_time(beat.time)
-                });
+            return size
+                * beat
+                    .filter(|(_, beat)| beat.downbeat)
+                    .map_or(0.0, |(_, beat)| {
+                        style.head_nod * self.keeping_time(beat.time)
+                    });
         };
         // A run of fast hits is shared with the tail: the head takes the
         // first, the third and so on.
@@ -212,7 +228,7 @@ impl Choreographer {
             self.place_in_run(snare, index).is_multiple_of(2)
                 && self.joins(fish, Joint::Head, &snare[index])
         });
-        match hit {
+        size * match hit {
             // A fill or an entry is played as big as the head goes.
             Some(hit) if hit.accent => 1.0,
             // A highlight makes the nod for its hit bigger. It does not
@@ -251,6 +267,7 @@ impl Choreographer {
             .beat_before(time)
             .filter(|(_, beat)| time - beat.time < length);
 
+        let reach = reach * self.size_at(time);
         let (kick, snare) = (self.rhythm.tail(), self.rhythm.head());
         if kick.is_none() && snare.is_none() {
             // No drums to follow: mark the beats instead.
@@ -320,6 +337,29 @@ impl Choreographer {
         (figure, bar_of(time).saturating_sub(bar_of(phrases[phrase])))
     }
 
+    /// How intense the section of the song is at `time`, from 0.0 to 1.0,
+    /// as of the last call to [`Choreographer::target`]: how full the band
+    /// is in its phrase, against the song's fullest phrases.
+    pub fn intensity_at(&self, time: f32) -> f32 {
+        let phrase = self
+            .rhythm
+            .phrases()
+            .partition_point(|&start| start <= time)
+            .checked_sub(1);
+        phrase
+            .and_then(|phrase| self.intensities.get(phrase))
+            .copied()
+            .unwrap_or(1.0)
+    }
+
+    /// How big the dancing is at `time`, as a share of full size. A move
+    /// on a hit a little ahead of the beat that starts a phrase belongs to
+    /// that phrase, as in [`Choreographer::figure_at`].
+    fn size_at(&self, time: f32) -> f32 {
+        let dynamics = self.style.section_dynamics.clamp(0.0, 1.0);
+        1.0 - dynamics * (1.0 - self.intensity_at(time + GRID_SLACK_SECS))
+    }
+
     /// How big a move that only marks the beat at `time` is. The fish keep
     /// time like this in a song with no drums, and not at all while the
     /// drums of a song that has them are resting.
@@ -349,6 +389,10 @@ impl Choreographer {
             self.rhythm = Rhythm::read(&self.analysis, &self.beats, feel);
             self.rhythm_for = Some(feel);
             self.figures = ensemble::figures(&self.analysis, &self.rhythm);
+            self.intensities = intensities(&ensemble::phrase_fullness(
+                &self.analysis,
+                self.rhythm.phrases(),
+            ));
         }
     }
 
@@ -382,6 +426,25 @@ impl Choreographer {
             self.highlights_standout = standout;
         }
     }
+}
+
+/// Each phrase's intensity, given how full each is: its fullness against
+/// the phrase [`FULLEST_SHARE`] of the way up, at most 1.0.
+fn intensities(fullness: &[f32]) -> Vec<f32> {
+    let mut sorted = fullness.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let index = ((sorted.len().saturating_sub(1)) as f32 * FULLEST_SHARE).round() as usize;
+    let fullest = sorted.get(index).copied().unwrap_or(0.0);
+    fullness
+        .iter()
+        .map(|&full| {
+            if fullest > 0.0 {
+                (full / fullest).min(1.0)
+            } else {
+                1.0
+            }
+        })
+        .collect()
 }
 
 /// The hit among `hits` whose move is being held at `time`, going by
@@ -456,8 +519,10 @@ mod tests {
 
     /// Make every move the same size wherever its hit falls in the bar, for
     /// tests that are about which joint moves and when.
+    /// The sections are danced the same, too.
     fn even(mut fish: Choreographer) -> Choreographer {
         fish.style.soft_hit = 1.0;
+        fish.style.section_dynamics = 0.0;
         fish
     }
 
@@ -555,7 +620,7 @@ mod tests {
         let song = Song::new(10)
             .part("vocals", 0.4, &[(2.0, 4.0)], &[])
             .build();
-        let mut fish = Choreographer::new(song, 1);
+        let mut fish = even(Choreographer::new(song, 1));
         assert_eq!(fish.target(0, Joint::Tail, 8.55), 0.4);
     }
 
@@ -860,6 +925,49 @@ mod tests {
         assert_eq!(movers(&mut fish, Joint::Head, 15.13), [true, false]);
         assert_eq!(movers(&mut fish, Joint::Tail, 15.26), [false, true]);
         assert_eq!(movers(&mut fish, Joint::Head, 15.38), [true, false]);
+    }
+
+    #[test]
+    fn the_thinner_sections_are_danced_smaller() {
+        // The guitar joins the drums in the second and fourth phrases, which
+        // are twice as full as the first and third.
+        let mut fish = Choreographer::new(band().build(), 1);
+        fish.style.section_dynamics = 0.5;
+        // On the first beat of a bar, a kick in each.
+        let thin = fish.target(0, Joint::Tail, 2.05);
+        let full = fish.target(0, Joint::Tail, 10.05);
+        assert_eq!(full, 1.0);
+        assert!((thin - 0.75).abs() < 1e-6, "half as full, at half dynamics");
+        assert_eq!(fish.intensity_at(2.0), 0.5);
+        assert_eq!(fish.intensity_at(10.0), 1.0);
+        // The snare is scaled the same way.
+        let (thin, full) = (
+            fish.target(0, Joint::Head, 2.55),
+            fish.target(0, Joint::Head, 10.55),
+        );
+        assert!((thin / full - 0.75).abs() < 1e-6);
+
+        fish.style.section_dynamics = 0.0;
+        assert_eq!(fish.target(0, Joint::Tail, 2.05), 1.0);
+    }
+
+    #[test]
+    fn singing_is_not_scaled_by_the_section() {
+        let song = band().part("lead", 0.4, &[(0.0, 32.0)], &[]).build();
+        let mut fish = Choreographer::new(song, 1);
+        fish.style.section_dynamics = 1.0;
+        assert_eq!(fish.target(0, Joint::Head, 2.0), 1.0);
+    }
+
+    #[test]
+    fn one_burst_does_not_make_the_rest_of_the_song_look_thin() {
+        // Nine phrases as full as each other, and one twice as full.
+        let mut fullness = vec![1.0; 9];
+        fullness.push(2.0);
+        let intensity = intensities(&fullness);
+        assert_eq!(intensity[0], 1.0);
+        assert_eq!(intensity[9], 1.0);
+        assert_eq!(intensities(&[0.0, 0.0]), [1.0, 1.0]);
     }
 
     #[test]

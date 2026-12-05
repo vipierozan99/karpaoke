@@ -66,6 +66,11 @@ pub struct Style {
     /// Whether the dancing fish change figure from phrase to phrase and
     /// pass fills around. Without it they all make every move.
     pub figures: bool,
+    /// How much smaller the dancing is in the song's quieter sections. At
+    /// 0.0 every section is danced the same; at 1.0 each move is scaled by
+    /// how full its phrase is against the song's fullest, so a verse with
+    /// half the band dances at half size. Singing is not scaled.
+    pub section_dynamics: f32,
 }
 
 impl Default for Style {
@@ -98,6 +103,10 @@ impl Default for Style {
             entry_breath: 2.0,
             quiet_beat: 0.4,
             figures: true,
+            // On the test songs most verses come out at 0.6 to 0.8 of the
+            // fullest phrases and intros at about 0.3: this dances them at
+            // about 80% and 50%, and an outro fading out at 30%.
+            section_dynamics: 0.7,
         }
     }
 }

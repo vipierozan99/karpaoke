@@ -1,6 +1,7 @@
 //! Debug timeline: the parts of the song the fish act on, each on its own
 //! lane (the voices they sing, and the kick and snare they dance to, read
-//! as rhythm, with each phrase start and the dancers' figure for it), then
+//! as rhythm, with each phrase start, the dancers' figure for it and how
+//! intense it is), then
 //! what the selected fish was meant to do and what its motors actually did,
 //! scrolling past the present.
 
@@ -115,7 +116,10 @@ pub fn draw(
             for (colour, text) in [
                 (BEAT, "beat"),
                 (DOWNBEAT, "first beat of a bar"),
-                (PHRASE, "phrase start, and how the dancers share it"),
+                (
+                    PHRASE,
+                    "phrase start, how the dancers share it, and how intense it is",
+                ),
                 (WANTED, "wanted position"),
             ] {
                 ui.colored_label(colour, text);
@@ -264,7 +268,7 @@ fn lift(base: f32, amount: f32) -> f64 {
 }
 
 /// The beats, and each phrase start with the figure the dancers take from
-/// it, written at height `top`.
+/// it and its intensity, written at height `top`.
 fn draw_grid(plot: &mut PlotUi<'_>, choreographer: &Choreographer, view: View, top: f64) {
     for beat in choreographer.beats() {
         if view.shows(beat.time) {
@@ -280,9 +284,11 @@ fn draw_grid(plot: &mut PlotUi<'_>, choreographer: &Choreographer, view: View, t
         if view.shows(phrase) {
             plot.vline(VLine::new("", f64::from(phrase)).color(PHRASE).width(2.0));
             let (figure, _) = choreographer.figure_at(phrase);
+            let intensity = choreographer.intensity_at(phrase);
             let corner = PlotPoint::new(f64::from(phrase), top);
+            let label = format!(" {} {:.0}%", figure.name(), intensity * 100.0);
             plot.text(
-                Text::new("", corner, format!(" {}", figure.name()))
+                Text::new("", corner, label)
                     .anchor(egui::Align2::LEFT_TOP)
                     .color(PHRASE),
             );

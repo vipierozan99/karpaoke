@@ -265,6 +265,12 @@ fn draw_style(ui: &mut egui::Ui, style: &mut Style) {
         "",
         "movement in a song with no drums",
     );
+    slider(
+        &mut style.section_dynamics,
+        1.0,
+        "",
+        "smaller dancing in thinner sections",
+    );
     ui.checkbox(
         &mut style.figures,
         "dancers change figure with the phrase and pass fills around",
