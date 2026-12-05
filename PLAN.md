@@ -552,10 +552,10 @@ daemon.
 10. **Lyrics:** phoneme-level mouth shapes from aligned lyrics.
 11. **Eva integration:** a direct speech feed, so the fish can lip-sync Eva.
 12. **Hardware:** the rig in the protocol and the choreographer, a device
-    output in the daemon, firmware on a Pico, and a real fish. First, before
-    buying: measure what the choreography asks of each joint (top speed,
-    reversals, head and tail at once), model a DC motor with a sensor in the
-    simulator, and build the control loop on a bench motor.
+    output in the daemon, firmware on a Pico, and a real fish. Before
+    buying: what the choreography asks of each joint is measured (see
+    Hardware); still to do are a DC motor with a sensor, and its heat, as a
+    model in the simulator, and the control loop on a bench motor.
 
 Extras, not needed now:
 
@@ -569,5 +569,8 @@ Extras, not needed now:
   sensor at each joint for closed-loop control, falling back to its
   motors open loop, or to servos in the same shell. Which model years have
   a separate head and tail motor, and is there room for the sensors?
+- How the head holds out for tens of seconds: a mechanism that holds without
+  power, a lower holding current, or a `max_hold` the choreographer keeps to
+  by easing back or passing the singing between fish.
 - Whether the microphone measurement of the output delay is steady enough
   across rooms and volumes to keep one number per device.
