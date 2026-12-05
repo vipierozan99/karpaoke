@@ -83,17 +83,19 @@ connect to its Unix socket, `$XDG_RUNTIME_DIR/karpaoke/daemon.sock`, and the
 two sides write one JSON value per line (`crates/karpaoke-link`):
 
 ```
-daemon → client  {"show": {song, fish_count, cast, style}}   on connecting, and on change
+daemon → client  {"show": {song, fish_count, cast, style, limits}}   on connecting, and on change
                  {"frames": {from, step, position, playing, by_sound,
                              poses: 20 steps × fish × [mouth, head, tail]}}   every 50 ms
-client → daemon  {"lead": [m, h, t]}  {"style": …}  {"cast": […]}  {"fish_count": n}
+client → daemon  {"rig": {delay: [m, h, t], limits}}  {"style": …}  {"cast": […]}  {"fish_count": n}
 ```
 
 Each batch of frames covers the next 200 ms, every step stamped with when to
 apply it on the monotonic clock the whole machine shares. A client applies
 each one on time, so a late batch, on either side, changes nothing. Each
-client says how early its motors must be told (its lead), and gets targets
-computed that much ahead. A client that cannot take a batch within 20 ms is
+client says what its motors are like (its rig): how early each joint must
+be told (its delay), and gets targets computed that much ahead, and what
+the joints can do (their limits), and the show moves within the strictest
+limits of all the clients. A client that cannot take a batch within 20 ms is
 dropped. The simulator is one client, a model of the servos; it also keeps
 a choreographer of its own, in step with the daemon's cast and style, only
 to draw the timeline. `karpaoke-daemon status` is another, which prints what
@@ -103,7 +105,7 @@ on the socket (see Hardware below).
 ### Sync calibration (planned)
 
 Three delays stand between the daemon hearing a moment of the song and the
-fish showing it, besides the motors' lag, which the per-joint lead already
+fish showing it, besides the motors' lag, which the per-joint delay already
 covers:
 
 - **The output device.** The match is made against the stream as the player
@@ -125,7 +127,7 @@ latency offset, set by hand or by a tool, is added to what it reports.
 The plan, in order:
 
 1. The daemon adds PipeWire's latency for the output device playing the song
-   to every client's lead. A change of device is then followed on its own.
+   to every client's delay. A change of device is then followed on its own.
 2. `karpaoke-daemon calibrate` plays a few clicks through the output device,
    records them with the microphone and lines the two up, to measure the
    real delay. It is kept as that port's PipeWire latency offset, so video
@@ -277,9 +279,12 @@ songs, 36 minutes, three fish; positions are fractions of a joint's travel):
 
 **Protocol changes:**
 
-- Socket (`karpaoke-link`): `Command::Lead` becomes `Command::Rig {fish,
-  joints, exclusive}`; `Show` gains `rig`; an optional `Positions` lets a
-  client send measured positions back for the timeline.
+- Socket (`karpaoke-link`, done): `Command::Lead` became `Command::Rig
+  {delay, limits}`, the limits being each joint's speed, acceleration and
+  hold, and the joints that cannot move at once; `Show` gained `limits`,
+  the strictest of the clients'. Still to come: the number of fish a
+  device has, and an optional `Positions` for a client to send measured
+  positions back for the timeline.
 - Serial: binary, `postcard` with COBS framing, carrying `Hello`,
   `Ping`/`Pong`, `Frames`, `Status`, `Positions` and `Rest`, in a small
   `no_std` crate (`karpaoke-wire`) that the firmware builds too.

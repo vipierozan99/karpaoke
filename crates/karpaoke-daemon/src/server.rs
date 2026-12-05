@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use karpaoke_link::{Command, Message, Pose, line, monotonic_secs};
+use karpaoke_link::{Command, Message, Rig, line, monotonic_secs};
 use tracing::{debug, info, warn};
 
 use crate::stage::Stage;
@@ -26,8 +26,11 @@ struct Client {
     /// For the log.
     number: u64,
     writer: UnixStream,
-    /// How far ahead to command each joint, as the client last said.
-    lead: Arc<Mutex<Pose>>,
+    /// What the client's motors are like, as it last said.
+    rig: Arc<Mutex<Rig>>,
+    /// Set when the client hangs up. Without a song nothing may be written
+    /// to it for a long time, which is when a write would fail.
+    gone: Arc<AtomicBool>,
     /// The version of the show it was last sent.
     sent: Option<u64>,
 }
@@ -92,16 +95,21 @@ fn accept(listener: &UnixListener, clients: &Arc<Mutex<Vec<Client>>>, stage: &Ar
             continue;
         };
         info!("Client {number} connected.");
-        let lead = Arc::new(Mutex::new([0.0; karpaoke_core::Joint::COUNT]));
-        let (reading_lead, reading_stage) = (Arc::clone(&lead), Arc::clone(stage));
+        let rig = Arc::new(Mutex::new(Rig::default()));
+        let gone = Arc::new(AtomicBool::new(false));
+        let reading = (Arc::clone(&rig), Arc::clone(stage), Arc::clone(&gone));
         let spawned = thread::Builder::new()
             .name(format!("client-{number}"))
-            .spawn(move || listen(number, reader, &reading_lead, &reading_stage));
+            .spawn(move || {
+                listen(number, reader, &reading.0, &reading.1);
+                reading.2.store(true, Ordering::Relaxed);
+            });
         if spawned.is_ok() {
             lock(clients).push(Client {
                 number,
                 writer: stream,
-                lead,
+                rig,
+                gone,
                 sent: None,
             });
         }
@@ -109,11 +117,14 @@ fn accept(listener: &UnixListener, clients: &Arc<Mutex<Vec<Client>>>, stage: &Ar
 }
 
 /// Carry out what a client asks, until it hangs up.
-fn listen(number: u64, reader: UnixStream, lead: &Mutex<Pose>, stage: &Mutex<Stage>) {
+fn listen(number: u64, reader: UnixStream, rig: &Mutex<Rig>, stage: &Mutex<Stage>) {
     for text in BufReader::new(reader).lines() {
         let Ok(text) = text else { break };
         match serde_json::from_str::<Command>(&text) {
-            Ok(Command::Lead(new)) => *lock(lead) = new,
+            Ok(Command::Rig(new)) => {
+                debug!("Client {number} has motors like {new:?}.");
+                *lock(rig) = new;
+            }
             Ok(command) => {
                 let said = format!("{command:?}");
                 if lock(stage).apply(command) {
@@ -134,10 +145,24 @@ fn listen(number: u64, reader: UnixStream, lead: &Mutex<Pose>, stage: &Mutex<Sta
 /// pose, but the place in the song still goes out.
 fn send_all(clients: &Mutex<Vec<Client>>, stage: &Mutex<Stage>, sending: bool) {
     let mut clients = lock(clients);
+    clients.retain(|client| {
+        let gone = client.gone.load(Ordering::Relaxed);
+        if gone {
+            info!("Client {} went away.", client.number);
+        }
+        !gone
+    });
+    let mut stage = lock(stage);
+    // Within what every client's motors can do. A client that has gone
+    // stops counting on the next round.
+    let limits = clients
+        .iter()
+        .filter_map(|client| lock(&client.rig).limits.clone())
+        .reduce(|a, b| a.strictest(&b));
+    stage.set_limits(limits);
     if clients.is_empty() {
         return;
     }
-    let mut stage = lock(stage);
     let now = monotonic_secs();
     clients.retain_mut(|client| {
         let mut text = String::new();
@@ -145,8 +170,8 @@ fn send_all(clients: &Mutex<Vec<Client>>, stage: &Mutex<Stage>, sending: bool) {
             text.push_str(&line(&Message::Show(stage.show())));
             client.sent = Some(stage.version);
         }
-        let lead = *lock(&client.lead);
-        if let Some(mut frames) = stage.frames(now, lead) {
+        let delay = lock(&client.rig).delay;
+        if let Some(mut frames) = stage.frames(now, delay) {
             if !sending {
                 rest(&mut frames);
             }
@@ -220,6 +245,32 @@ mod tests {
             .write_all(line(&Command::FishCount(4)).as_bytes())
             .unwrap();
         assert_eq!(next_show().fish_count, 4);
+
+        // The show takes the client's limits, and lets them go with it.
+        let joint = karpaoke_core::JointLimits {
+            max_speed: 5.0,
+            max_accel: 100.0,
+            max_hold: None,
+        };
+        let limits = karpaoke_core::Limits {
+            joints: [joint; 3],
+            exclusive: Vec::new(),
+        };
+        let rig = Rig {
+            delay: [0.05; 3],
+            limits: Some(limits.clone()),
+        };
+        client
+            .write_all(line(&Command::Rig(rig)).as_bytes())
+            .unwrap();
+        assert_eq!(next_show().limits, Some(limits));
+        drop(next_show);
+        client.shutdown(std::net::Shutdown::Both).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while lock(&stage).show().limits.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the limits stay");
+            thread::sleep(Duration::from_millis(10));
+        }
 
         stop.store(true, Ordering::Relaxed);
         close(&path);

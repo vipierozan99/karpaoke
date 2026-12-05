@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bevy::prelude::*;
 use karpaoke_core::Joint;
-use karpaoke_link::{Command, Message, Pose, Schedule, Show, line, monotonic_secs, socket_path};
+use karpaoke_link::{Command, Message, Schedule, Show, line, monotonic_secs, socket_path};
 
 use crate::audio::panel::AudioPanel;
 use crate::rig::Rig;
@@ -48,8 +48,8 @@ pub struct Link {
     own_show: Option<(Show, Instant)>,
     /// The fish count last given to the rig.
     fish_count: Option<usize>,
-    /// The lead last sent.
-    lead: Option<Pose>,
+    /// The rig last sent.
+    rig: Option<karpaoke_link::Rig>,
 }
 
 impl Link {
@@ -90,7 +90,7 @@ impl Link {
         self.daemon_show = None;
         self.own_show = None;
         self.fish_count = None;
-        self.lead = None;
+        self.rig = None;
     }
 }
 
@@ -168,15 +168,18 @@ pub fn exchange(mut link: ResMut<Link>, mut audio: ResMut<AudioPanel>, mut rig: 
 }
 
 /// Send the daemon what was changed here this frame: the fish count, the
-/// style and the cast from the panels, and the motors' lead.
+/// style and the cast from the panels, and what the motors are like.
 pub fn send_changes(mut link: ResMut<Link>, audio: Res<AudioPanel>, rig: Res<Rig>) {
     if !link.is_connected() {
         return;
     }
-    let lead = Joint::ALL.map(|joint| rig.lead(joint) + rig.sync_offset);
-    if link.lead != Some(lead) {
-        link.send(&Command::Lead(lead));
-        link.lead = Some(lead);
+    let motors = karpaoke_link::Rig {
+        delay: Joint::ALL.map(|joint| rig.lead(joint) + rig.sync_offset),
+        limits: None,
+    };
+    if link.rig.as_ref() != Some(&motors) {
+        link.send(&Command::Rig(motors.clone()));
+        link.rig = Some(motors);
     }
 
     let Some(mut show) = link.show().cloned() else {

@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 
 use karpaoke_choreography::{Role, Style};
-use karpaoke_core::Joint;
+use karpaoke_core::{Joint, Limits};
 use serde::{Deserialize, Serialize};
 
 /// The most fish there can be.
@@ -24,6 +24,9 @@ pub const MAX_FISH: usize = 6;
 pub type Pose = [f32; Joint::COUNT];
 
 /// From the daemon.
+// A few hundred bytes for the show, read and dropped twenty times a second:
+// not worth a box.
+#[expect(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Message {
@@ -43,6 +46,10 @@ pub struct Show {
     /// One role per fish, for the song. Empty when there is no song.
     pub cast: Vec<Role>,
     pub style: Style,
+    /// The limits the fish are moved within: the strictest of what the
+    /// clients' motors can do. None when no client has said.
+    #[serde(default)]
+    pub limits: Option<Limits>,
 }
 
 /// A song the daemon can perform.
@@ -68,7 +75,8 @@ pub struct Frames {
     /// Whether the place was found from the song's sound, rather than taken
     /// from what the player says.
     pub by_sound: bool,
-    /// For each step, each fish's pose. Already early by the client's lead.
+    /// For each step, each fish's pose. Already early by the client's
+    /// delay, and fitted to the show's limits.
     pub poses: Vec<Vec<Pose>>,
 }
 
@@ -76,15 +84,27 @@ pub struct Frames {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
-    /// How far ahead of the music to command each joint, in seconds, ordered
-    /// like [`Joint::ALL`]: its motor's lag, plus any shift to line up what
-    /// is seen with what is heard. Zero until a client says.
-    Lead(Pose),
+    /// What the client's motors are like. Each client has its own; until it
+    /// says, it has no delay and no limits.
+    Rig(Rig),
     Style(Style),
     /// One role per fish.
     Cast(Vec<Role>),
     /// How many fish. The cast is made again for that many.
     FishCount(usize),
+}
+
+/// What one client's motors are like.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rig {
+    /// How far ahead of the music to command each joint, in seconds, ordered
+    /// like [`Joint::ALL`]: its motor's delay before it moves, plus any
+    /// shift to line up what is seen with what is heard. The client's own.
+    pub delay: Pose,
+    /// What its motors can do, if they are limited. The show is moved
+    /// within the strictest limits of all the clients.
+    #[serde(default)]
+    pub limits: Option<Limits>,
 }
 
 /// `value` as one line of the protocol.
@@ -193,6 +213,14 @@ mod tests {
         assert_eq!(serde_json::from_str::<Message>(&line).unwrap(), message);
         let command: Command = serde_json::from_str(r#"{"fish_count": 3}"#).unwrap();
         assert_eq!(command, Command::FishCount(3));
+        let command: Command = serde_json::from_str(r#"{"rig": {"delay": [0.1, 0, 0]}}"#).unwrap();
+        assert_eq!(
+            command,
+            Command::Rig(Rig {
+                delay: [0.1, 0.0, 0.0],
+                limits: None
+            })
+        );
     }
 
     #[test]

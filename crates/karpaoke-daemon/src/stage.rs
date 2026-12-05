@@ -7,10 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use karpaoke_choreography::{Analysis, Choreographer, Style};
-use karpaoke_core::Joint;
+use karpaoke_core::{Joint, Limits};
 use karpaoke_link::{Command, Frames, MAX_FISH, Pose, Show, Song};
 use serde::{Deserialize, Serialize};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Steps per batch of frames, and the time between them: 200 ms ahead.
 pub const STEPS: usize = 20;
@@ -50,6 +50,8 @@ pub struct Stage {
     saved: Saved,
     /// Where `saved` is kept, if anywhere.
     saved_at: Option<PathBuf>,
+    /// The strictest limits of the clients' motors, if any client has said.
+    limits: Option<Limits>,
     /// Goes up with every change to what [`Stage::show`] gives, so the
     /// server knows to send it again.
     pub version: u64,
@@ -68,6 +70,7 @@ impl Stage {
             place: None,
             saved,
             saved_at,
+            limits: None,
             version: 0,
         }
     }
@@ -92,13 +95,29 @@ impl Stage {
         self.place = place;
     }
 
-    /// Carry out what a client asked for. A client's lead is its own
-    /// business, not the show's, so it is not handled here. Gives whether
-    /// the show changed: a client may well send what is already so.
+    /// Move the fish within `limits`, the strictest of what the clients'
+    /// motors can do, or freely if none has said.
+    pub fn set_limits(&mut self, limits: Option<Limits>) {
+        if limits == self.limits {
+            return;
+        }
+        if let Some(limits) = &limits {
+            info!("Moving the fish within {limits:?}.");
+        } else {
+            info!("No client has limits; moving the fish freely.");
+        }
+        self.limits = limits;
+        self.version += 1;
+    }
+
+    /// Carry out what a client asked for. A client's rig is its own
+    /// business, and comes to the show only through [`Stage::set_limits`],
+    /// so it is not handled here. Gives whether the show changed: a client
+    /// may well send what is already so.
     pub fn apply(&mut self, command: Command) -> bool {
         let before = self.show();
         match command {
-            Command::Lead(_) => return false,
+            Command::Rig(_) => return false,
             Command::Style(style) => self.saved.style = style,
             Command::FishCount(count) => self.saved.fish_count = count.clamp(1, MAX_FISH),
             Command::Cast(cast) => {
@@ -132,12 +151,13 @@ impl Stage {
                 .as_ref()
                 .map_or_else(Vec::new, |(_, choreographer)| choreographer.cast().to_vec()),
             style: self.saved.style,
+            limits: self.limits.clone(),
         }
     }
 
     /// Every fish's targets for [`STEPS`] steps from `from`, each joint
-    /// `lead` seconds early. None without a song and a place in it.
-    pub fn frames(&mut self, from: f64, lead: Pose) -> Option<Frames> {
+    /// `delay` seconds early. None without a song and a place in it.
+    pub fn frames(&mut self, from: f64, delay: Pose) -> Option<Frames> {
         let place = self.place?;
         let (_, choreographer) = self.song.as_mut()?;
         let position = place.position
@@ -157,7 +177,7 @@ impl Stage {
                 (0..choreographer.fish_count())
                     .map(|fish| {
                         Joint::ALL.map(|joint| {
-                            choreographer.target(fish, joint, time + lead[joint.index()])
+                            choreographer.target(fish, joint, time + delay[joint.index()])
                         })
                     })
                     .collect()
@@ -259,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_run_ahead_by_the_clients_lead_while_the_song_plays() {
+    fn frames_run_ahead_by_the_clients_delay_while_the_song_plays() {
         let mut stage = Stage::new(None);
         assert_eq!(stage.frames(10.0, [0.0; 3]), None);
         stage.set_song(Some(song()));
